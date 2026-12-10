@@ -186,8 +186,27 @@ includes the detailed comparisons and archived evidence.
 
 ## Benchmark against ripgrep
 
-See the [benchmark index](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/README.md) for current results and the
-status of earlier experiments. Historical measurements refer to their archived binaries.
+Measured on Apple M5 (10 cores, 24 GiB RAM, macOS 26.6.2) comparing the release
+build (`coderg` commit `37c0c72`, default 4 threads and 256 MiB posting budget)
+against `ripgrep 15.1.0` (`--no-config --hidden -g '!.git'`). All compared
+queries matched `rg` output line-for-line. Full tables, additional queries, cold
+file-cache methodology (`F_NOCACHE`), and caveats are in
+[docs/benchmark-comparison.md](docs/benchmark-comparison.md).
+
+| Metric | Medium repo: vLLM (6,835 files / 82.38 MiB searchable) | Large repo: Chromium (461,549 files / 2.83 GiB searchable) |
+|---|---|---|
+| **Simple literal (cold file cache)** | `rg` **116.73 ms** vs. `coderg` **41.60 ms** (2.81×) / `--no-refresh` **21.32 ms** (5.48×) — `SamplingParams` (`-F`) | `rg` **12.86 s** vs. `coderg` **3.45 s** (3.73×) / `--no-refresh` **509.73 ms** (25.22×) — `WeakPtrFactory` (`-F`) |
+| **Simple literal (warm cache)** | `rg` **115.90 ms** vs. `coderg` **25.73 ms** (4.50×) / `--no-refresh` **7.31 ms** (15.85×) — `SamplingParams` (`-F`) | `rg` **8.97 s** vs. `coderg` **2.77 s** (3.23×) / `--no-refresh` **100.99 ms** (88.78×) — `WeakPtrFactory` (`-F`) |
+| **Regex (cold file cache)** | `rg` **117.35 ms** vs. `coderg` **53.93 ms** (2.18×) / `--no-refresh` **32.98 ms** (3.56×) — `^class[ \t]+\w*Attention\b` | `rg` **8.92 s** vs. `coderg` **3.46 s** (2.58×) / `--no-refresh` **955.92 ms** (9.33×) — `^class[ \t]+\w+Observer\b` |
+| **Regex (warm cache)** | `rg` **114.58 ms** vs. `coderg` **29.67 ms** (3.86×) / `--no-refresh` **11.23 ms** (10.20×) — `^class[ \t]+\w*Attention\b` | `rg` **8.94 s** vs. `coderg` **3.22 s** (2.78×) / `--no-refresh` **259.56 ms** (34.46×) — `^class[ \t]+\w+Observer\b` |
+| **Full index build (`coderg index`)** | **1.14 s** (Peak RSS **256.04 MiB**) | **113.14 s** (Peak RSS **907.14 MiB**) |
+| **Incremental update (5 edited files)** | **120.18 ms** dirty / **73.66 ms** committed (vs. `rg` 182.44 / 117.62 ms; RSS **22.34 / 30.80 MiB**) | **4.91 s** dirty / **5.02 s** committed (vs. `rg` 8.96 / 8.86 s; RSS **896.57 / 1,049.21 MiB**) |
+| **Index disk size vs. source** | **73.93 MiB** (**89.7%** of searchable source; **69.5%** of working tree excl. `.git`) | **2.19 GiB** (**77.5%** of searchable source; **54.6%** of working tree excl. `.git`) |
+| **Query Peak RSS** | `rg` **15.1–21.1 MiB** vs. `coderg` **14.5–34.9 MiB** / `--no-refresh` **10.6–33.5 MiB** | `rg` **61.6–67.9 MiB** vs. `coderg` **245.6–255.7 MiB** / `--no-refresh` **136.0–169.9 MiB** |
+
+### Historical baselines
+
+See the [benchmark index](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/README.md) for archived earlier experiments. Historical measurements below refer to their archived binaries.
 
 The [binary manifest benchmark](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/chromium-binary-manifest-2026-09-09.md)
 reduces Chromium manifest read and decode time from 205.08 ms to 30.76 ms, and
