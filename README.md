@@ -21,7 +21,8 @@ Sparse-gram weights now use a fixed English letter-frequency prior: rarer
 letter pairs receive higher weights, with deterministic hash tie-breaking.
 Index logic v5 requires rebuilding older indexes; default search does this
 automatically, while `--no-refresh` rejects them. See the
-[weighting rules and compatibility](docs/letter-frequency-weights.md).
+[weighting rules and compatibility](docs/letter-frequency-weights.md) and the
+[Sparse N-gram splitting example (`WeakPtrFactory`)](docs/sparse-ngram-example.md).
 
 ## Install
 
