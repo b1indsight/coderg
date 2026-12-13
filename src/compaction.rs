@@ -483,6 +483,30 @@ mod tests {
     }
 
     #[test]
+    fn merge_legacy_and_packed_lists_filters_superseded_ids() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let legacy = segment::write_legacy(root, 1, (0..512).map(|id| (7, id)).collect())?;
+        let packed = segment::write_sorted(root, 2, 1, (0..256).map(|id| Ok((9, id))))?;
+        let mut snapshot = manifest(root, vec![legacy, packed]);
+        snapshot.documents = (0..512)
+            .map(|id| Document {
+                path: format!("doc-{id}").into(),
+                len: 1,
+                modified_nanos: 0,
+                active: true,
+                searchable: true,
+                segment_id: if id < 256 { 2 } else { 1 },
+            })
+            .collect();
+        merge(root, &mut snapshot, &[1, 2], 3)?;
+        let output = segment::load(root, &snapshot.segments[0])?;
+        assert_eq!(output.postings(7)?, (256..512).collect::<Vec<_>>());
+        assert_eq!(output.postings(9)?, (0..256).collect::<Vec<_>>());
+        Ok(())
+    }
+
+    #[test]
     fn base_merge_preserves_newer_overlays_and_filters_deleted_and_binary_versions() {
         let directory = tempfile::tempdir().unwrap();
         let inputs = [

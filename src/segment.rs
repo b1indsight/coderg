@@ -11,8 +11,13 @@ use rayon::prelude::*;
 
 use crate::ngram;
 
-const LOOKUP_MAGIC: &[u8; 8] = b"CODERGL4";
-const POSTINGS_MAGIC: &[u8; 8] = b"CODERGP4";
+mod lookup;
+mod posting;
+
+const LEGACY_LOOKUP_MAGIC: &[u8; 8] = b"CODERGL4";
+const LOOKUP_MAGIC: &[u8; 8] = b"CODERGL5";
+const LEGACY_POSTINGS_MAGIC: &[u8; 8] = b"CODERGP4";
+const POSTINGS_MAGIC: &[u8; 8] = b"CODERGP6";
 const HEADER_SIZE: usize = 32;
 const BLOCK_SIZE: usize = 128;
 const BLOCK_ENTRY_SIZE: usize = 16;
@@ -23,17 +28,19 @@ struct BlockDescriptor {
     stream_offset: u64,
     postings_base: u64,
     entry_count: u16,
+    tag: u8,
 }
 
 pub struct Segment {
     pub meta: SegmentMeta,
     lookup: Mmap,
     postings: Mmap,
+    posting_block_len: u8,
 }
 
-// Retain the original slice encoder as a byte-for-byte format oracle.
+// Keep the old slice encoder to exercise legacy segments.
 #[cfg(test)]
-fn write(
+pub(crate) fn write_legacy(
     index_dir: &Path,
     id: u64,
     mut postings: Vec<(ngram::GramHash, u32)>,
@@ -61,13 +68,13 @@ fn write(
         .ok_or_else(|| anyhow::anyhow!("lookup segment is too large"))?
         as u64;
     let mut lookup_file = BufWriter::new(File::create(&lookup_tmp)?);
-    lookup_file.write_all(LOOKUP_MAGIC)?;
+    lookup_file.write_all(LEGACY_LOOKUP_MAGIC)?;
     lookup_file.write_all(&(ngrams as u64).to_le_bytes())?;
     lookup_file.write_all(&(block_count as u64).to_le_bytes())?;
     lookup_file.write_all(&(BLOCK_SIZE as u64).to_le_bytes())?;
     lookup_file.write_all(&vec![0_u8; directory_len])?;
     let mut postings_file = BufWriter::new(File::create(&postings_tmp)?);
-    postings_file.write_all(POSTINGS_MAGIC)?;
+    postings_file.write_all(LEGACY_POSTINGS_MAGIC)?;
     let mut postings_offset = POSTINGS_MAGIC.len() as u64;
     let mut directory = Vec::with_capacity(block_count);
 
@@ -80,6 +87,7 @@ fn write(
             stream_offset,
             postings_base: postings_offset,
             entry_count: entry_count as u16,
+            tag: 0,
         });
         let mut previous_key = first[0].0;
         for (position, list) in std::iter::once(first)
@@ -152,7 +160,6 @@ pub fn write_sorted_with_durability(
     records: impl IntoIterator<Item = Result<(ngram::GramHash, u32)>>,
     durable: bool,
 ) -> Result<SegmentMeta> {
-    const ENCODE_BYTES: usize = 64 * 1024;
     let segments_dir = index_dir.join("segments");
     fs::create_dir_all(&segments_dir)?;
     let temporary = tempfile::Builder::new()
@@ -162,79 +169,33 @@ pub fn write_sorted_with_durability(
     let postings_tmp = temporary.path().join("postings");
     let lookup_name = PathBuf::from(format!("segments/{id:020}.lookup"));
     let postings_name = PathBuf::from(format!("segments/{id:020}.postings"));
-    let block_count = ngrams.div_ceil(BLOCK_SIZE as u64);
-    let mut stream_offset = block_count
-        .checked_mul(BLOCK_ENTRY_SIZE as u64)
-        .and_then(|bytes| bytes.checked_add(HEADER_SIZE as u64))
-        .context("too many lookup blocks")?;
-    let mut lookup_file = BufWriter::new(File::create(&lookup_tmp)?);
-    lookup_file.write_all(LOOKUP_MAGIC)?;
-    lookup_file.write_all(&ngrams.to_le_bytes())?;
-    lookup_file.write_all(&block_count.to_le_bytes())?;
-    lookup_file.write_all(&(BLOCK_SIZE as u64).to_le_bytes())?;
-    lookup_file.seek(SeekFrom::Start(stream_offset))?;
-    let mut directory = BufWriter::new(File::options().write(true).open(&lookup_tmp)?);
-    directory.seek(SeekFrom::Start(HEADER_SIZE as u64))?;
     let mut postings_file = BufWriter::new(File::create(&postings_tmp)?);
     postings_file.write_all(POSTINGS_MAGIC)?;
-    let mut postings_offset = POSTINGS_MAGIC.len() as u64;
-    let mut encoded_postings = Vec::with_capacity(ENCODE_BYTES);
-    let mut encoded_block = Vec::with_capacity(BLOCK_SIZE * 15);
+    let mut encoder = posting::Encoder::new();
     let mut records = records.into_iter();
     let mut next = records.next().transpose()?;
-
-    for block in 0..block_count {
-        let first_key = next.context("missing sorted posting records")?.0;
-        let entry_count = (ngrams - block * BLOCK_SIZE as u64).min(BLOCK_SIZE as u64);
-        directory.write_all(&first_key.to_le_bytes())?;
-        write_u40(stream_offset, &mut directory)?;
-        write_u40(postings_offset, &mut directory)?;
-        directory.write_all(&(entry_count as u16).to_le_bytes())?;
-        encoded_block.clear();
-        let mut previous_key = first_key;
-        for position in 0..entry_count {
-            let (hash, first_id) = next.context("missing sorted posting records")?;
-            next = records.next().transpose()?;
-            if position > 0 {
-                write_varint(u64::from(hash - previous_key), &mut encoded_block);
-                previous_key = hash;
-            }
-            if next.is_none_or(|record| record.0 != hash) {
-                write_varint(u64::from(first_id) << 1, &mut encoded_block);
-                continue;
-            }
-            encoded_postings.clear();
-            write_varint(u64::from(first_id), &mut encoded_postings);
-            let mut encoded_len = 0;
-            let mut previous_id = first_id;
-            while let Some((key, doc_id)) = next {
-                if key != hash {
-                    break;
-                }
-                write_varint(u64::from(doc_id - previous_id), &mut encoded_postings);
-                previous_id = doc_id;
-                next = records.next().transpose()?;
-                if encoded_postings.len() >= ENCODE_BYTES - 5 {
-                    postings_file.write_all(&encoded_postings)?;
-                    encoded_len += encoded_postings.len() as u64;
-                    encoded_postings.clear();
-                }
-            }
-            postings_file.write_all(&encoded_postings)?;
-            encoded_len += encoded_postings.len() as u64;
-            postings_offset += encoded_len;
-            write_varint((encoded_len << 1) | 1, &mut encoded_block);
-        }
-        lookup_file.write_all(&encoded_block)?;
-        stream_offset += encoded_block.len() as u64;
-    }
+    let keys = (0..ngrams).map(|_| {
+        let (hash, first_id) = next.context("missing sorted posting records")?;
+        next = records.next().transpose()?;
+        let value = if next.is_none_or(|record| record.0 != hash) {
+            u64::from(first_id) << 1
+        } else {
+            let len = encoder.write_list(
+                &mut postings_file,
+                (hash, first_id),
+                &mut next,
+                &mut records,
+            )?;
+            (len << 1) | 1
+        };
+        Ok((hash, value))
+    });
+    write_lookup(&lookup_tmp, ngrams, keys)?;
     if next.is_some() {
         bail!("unexpected extra sorted posting records");
     }
-    directory.flush()?;
-    lookup_file.flush()?;
     postings_file.flush()?;
-    drop((directory, lookup_file, postings_file));
+    drop(postings_file);
     if durable {
         replace(lookup_tmp, index_dir.join(&lookup_name))?;
         replace(postings_tmp, index_dir.join(&postings_name))?;
@@ -311,7 +272,13 @@ fn assemble_parts(
     let postings_tmp = temporary.join("postings");
     let postings_bytes = join_postings(&postings_tmp, parts)?;
     let lookup_tmp = temporary.join("lookup");
-    assemble_lookup(&lookup_tmp, ngrams, postings_bytes, parts)?;
+    let readers = parts
+        .iter()
+        .map(EncodedKeys::new)
+        .collect::<Result<Vec<_>>>()?;
+    if write_lookup(&lookup_tmp, ngrams, readers.into_iter().flatten())? != postings_bytes {
+        bail!("encoded key metadata does not match postings");
+    }
     let lookup_name = PathBuf::from(format!("segments/{id:020}.lookup"));
     let postings_name = PathBuf::from(format!("segments/{id:020}.postings"));
     if durable {
@@ -341,7 +308,7 @@ fn encode_postings_part(
     let keys = directory.join(format!("{part}.keys"));
     let mut postings_file = BufWriter::with_capacity(PART_IO_BYTES, File::create(&postings)?);
     let mut keys_file = BufWriter::with_capacity(PART_IO_BYTES, File::create(&keys)?);
-    let mut encoded = Vec::with_capacity(PART_IO_BYTES);
+    let mut encoder = posting::Encoder::new();
     let mut records = records.into_iter();
     let mut next = records.next().transpose()?;
     let mut ngrams = 0;
@@ -351,25 +318,12 @@ fn encode_postings_part(
         let value = if next.is_none_or(|record| record.0 != hash) {
             u64::from(first_id) << 1
         } else {
-            encoded.clear();
-            write_varint(u64::from(first_id), &mut encoded);
-            let mut encoded_len = 0;
-            let mut previous_id = first_id;
-            while let Some((key, doc_id)) = next {
-                if key != hash {
-                    break;
-                }
-                write_varint(u64::from(doc_id - previous_id), &mut encoded);
-                previous_id = doc_id;
-                next = records.next().transpose()?;
-                if encoded.len() >= PART_IO_BYTES - 5 {
-                    postings_file.write_all(&encoded)?;
-                    encoded_len += encoded.len() as u64;
-                    encoded.clear();
-                }
-            }
-            postings_file.write_all(&encoded)?;
-            encoded_len += encoded.len() as u64;
+            let encoded_len = encoder.write_list(
+                &mut postings_file,
+                (hash, first_id),
+                &mut next,
+                &mut records,
+            )?;
             postings_bytes += encoded_len;
             (encoded_len << 1) | 1
         };
@@ -448,12 +402,11 @@ impl Iterator for EncodedKeys {
     }
 }
 
-fn assemble_lookup(
+fn write_lookup(
     path: &Path,
     ngrams: u64,
-    postings_bytes: u64,
-    parts: &[EncodedPart],
-) -> Result<()> {
+    mut keys: impl Iterator<Item = Result<(ngram::GramHash, u64)>>,
+) -> Result<u64> {
     let block_count = ngrams.div_ceil(BLOCK_SIZE as u64);
     let mut stream_offset = block_count
         .checked_mul(BLOCK_ENTRY_SIZE as u64)
@@ -468,45 +421,39 @@ fn assemble_lookup(
     let mut directory =
         BufWriter::with_capacity(PART_IO_BYTES, File::options().write(true).open(path)?);
     directory.seek(SeekFrom::Start(HEADER_SIZE as u64))?;
-    let readers = parts
-        .iter()
-        .map(EncodedKeys::new)
-        .collect::<Result<Vec<_>>>()?;
-    let mut keys = readers.into_iter().flatten();
+    let mut entries = Vec::with_capacity(BLOCK_SIZE);
     let mut postings_offset = POSTINGS_MAGIC.len() as u64;
     let mut previous_key = None;
     let mut encoded = Vec::with_capacity(BLOCK_SIZE * 15);
     for block in 0..block_count {
         let entry_count = (ngrams - block * BLOCK_SIZE as u64).min(BLOCK_SIZE as u64);
-        encoded.clear();
-        for position in 0..entry_count {
+        entries.clear();
+        let base = postings_offset;
+        for _ in 0..entry_count {
             let (hash, value) = keys.next().context("missing encoded key metadata")??;
             if previous_key.is_some_and(|previous| hash <= previous) {
                 bail!("encoded gram partitions overlap or are out of order");
             }
-            if position == 0 {
-                directory.write_all(&hash.to_le_bytes())?;
-                write_u40(stream_offset, &mut directory)?;
-                write_u40(postings_offset, &mut directory)?;
-                directory.write_all(&(entry_count as u16).to_le_bytes())?;
-            } else {
-                write_varint(u64::from(hash - previous_key.unwrap()), &mut encoded);
-            }
-            write_varint(value, &mut encoded);
             if value & 1 == 1 {
                 postings_offset += value >> 1;
             }
+            entries.push((hash, value));
             previous_key = Some(hash);
         }
+        let tag = lookup::encode(&entries, &mut encoded);
+        directory.write_all(&entries[0].0.to_le_bytes())?;
+        write_u40(stream_offset, &mut directory)?;
+        write_u40(base, &mut directory)?;
+        directory.write_all(&[entry_count as u8, tag])?;
         body.write_all(&encoded)?;
         stream_offset += encoded.len() as u64;
     }
-    if keys.next().is_some() || postings_offset != postings_bytes {
+    if keys.next().is_some() {
         bail!("encoded key metadata does not match postings");
     }
     directory.flush()?;
     body.flush()?;
-    Ok(())
+    Ok(postings_offset)
 }
 
 pub fn load(index_dir: &Path, meta: &SegmentMeta) -> Result<Segment> {
@@ -516,27 +463,31 @@ pub fn load(index_dir: &Path, meta: &SegmentMeta) -> Result<Segment> {
     let lookup = unsafe { Mmap::map(&lookup_file)? };
     // SAFETY: published segment files are immutable.
     let postings = unsafe { Mmap::map(&postings_file)? };
-    validate(&lookup, &postings)?;
+    let posting_block_len = validate(&lookup, &postings)?;
     Ok(Segment {
         meta: meta.clone(),
         lookup,
         postings,
+        posting_block_len,
     })
 }
 
 impl Segment {
+    fn decoder<'a>(&self, bytes: &'a [u8]) -> posting::Decoder<'a> {
+        posting::Decoder::new(bytes, self.posting_block_len)
+    }
+
     /// Walk sorted records without materializing even a single posting list.
     pub fn records(&self) -> Records<'_> {
         Records {
             segment: self,
             block: 0,
             remaining: 0,
-            stream: &[],
-            posting: &[],
+            stream: lookup::Stream::default(),
+            posting: posting::Decoder::default(),
             postings_offset: POSTINGS_MAGIC.len(),
             key: 0,
             previous_key: None,
-            previous_id: None,
             done: false,
         }
     }
@@ -575,7 +526,11 @@ impl Segment {
         if stream_offset > stream_end || stream_end > self.lookup.len() {
             bail!("invalid lookup block offset; rebuild the index");
         }
-        let mut stream = &self.lookup[stream_offset..stream_end];
+        let mut stream = lookup::Stream::new(
+            &self.lookup[stream_offset..stream_end],
+            block.entry_count.into(),
+            block.tag,
+        )?;
         let mut key = block.first_key;
         let mut postings_offset = block.postings_base as usize;
         if postings_offset < POSTINGS_MAGIC.len() || postings_offset > self.postings.len() {
@@ -583,7 +538,7 @@ impl Segment {
         }
         for position in 0..usize::from(block.entry_count) {
             if position > 0 {
-                let delta = u32::try_from(read_varint(&mut stream)?)
+                let delta = u32::try_from(read_varint(&mut stream.bytes)?)
                     .map_err(|_| anyhow::anyhow!("invalid key delta; rebuild the index"))?;
                 key = key
                     .checked_add(delta)
@@ -592,7 +547,7 @@ impl Segment {
             if key > hash {
                 return Ok(Vec::new());
             }
-            let descriptor = read_varint(&mut stream)?;
+            let descriptor = stream.descriptor(key == hash)?;
             if descriptor & 1 == 0 {
                 if key == hash {
                     let id = u32::try_from(descriptor >> 1).map_err(|_| {
@@ -609,7 +564,13 @@ impl Segment {
                 .filter(|&end| end <= self.postings.len())
                 .ok_or_else(|| anyhow::anyhow!("invalid posting offset; rebuild the index"))?;
             if key == hash {
-                return decode_postings(&self.postings[postings_offset..end]);
+                let bytes = &self.postings[postings_offset..end];
+                let mut decoder = self.decoder(bytes);
+                let mut ids = Vec::with_capacity(bytes.len());
+                while let Some(id) = decoder.next_id()? {
+                    ids.push(id);
+                }
+                return Ok(ids);
             }
             postings_offset = end;
         }
@@ -621,33 +582,22 @@ pub struct Records<'a> {
     segment: &'a Segment,
     block: usize,
     remaining: u16,
-    stream: &'a [u8],
-    posting: &'a [u8],
+    stream: lookup::Stream<'a>,
+    posting: posting::Decoder<'a>,
     postings_offset: usize,
     key: u32,
     previous_key: Option<u32>,
-    previous_id: Option<u32>,
     done: bool,
 }
 
 impl Records<'_> {
     fn next_record(&mut self) -> Result<Option<(ngram::GramHash, u32)>> {
         loop {
-            if !self.posting.is_empty() {
-                let delta = u32::try_from(read_varint(&mut self.posting)?)
-                    .context("invalid posting delta")?;
-                let id = match self.previous_id {
-                    Some(previous) => previous
-                        .checked_add(delta)
-                        .filter(|&id| id > previous)
-                        .context("posting IDs are not strictly increasing")?,
-                    None => delta,
-                };
-                self.previous_id = Some(id);
+            if let Some(id) = self.posting.next_id()? {
                 return Ok(Some((self.key, id)));
             }
             if self.remaining == 0 {
-                if !self.stream.is_empty() {
+                if !self.stream.bytes.is_empty() {
                     bail!("trailing lookup block data");
                 }
                 let blocks = read_u64(&self.segment.lookup[16..24]) as usize;
@@ -663,23 +613,22 @@ impl Records<'_> {
                 } else {
                     block_descriptor(&self.segment.lookup, self.block + 1).stream_offset as usize
                 };
-                self.stream = self
+                let bytes = self
                     .segment
                     .lookup
                     .get(descriptor.stream_offset as usize..end)
                     .context("invalid lookup block range")?;
-                if descriptor.entry_count == 0
-                    || usize::from(descriptor.entry_count) > BLOCK_SIZE
-                    || descriptor.postings_base as usize != self.postings_offset
-                {
+                self.stream =
+                    lookup::Stream::new(bytes, descriptor.entry_count.into(), descriptor.tag)?;
+                if descriptor.postings_base as usize != self.postings_offset {
                     bail!("invalid lookup block descriptor");
                 }
                 self.key = descriptor.first_key;
                 self.remaining = descriptor.entry_count;
                 self.block += 1;
             } else {
-                let delta =
-                    u32::try_from(read_varint(&mut self.stream)?).context("invalid key delta")?;
+                let delta = u32::try_from(read_varint(&mut self.stream.bytes)?)
+                    .context("invalid key delta")?;
                 self.key = self.key.checked_add(delta).context("key overflow")?;
             }
             if self
@@ -690,7 +639,7 @@ impl Records<'_> {
             }
             self.previous_key = Some(self.key);
             self.remaining -= 1;
-            let descriptor = read_varint(&mut self.stream)?;
+            let descriptor = self.stream.descriptor(true)?;
             if descriptor & 1 == 0 {
                 let id = u32::try_from(descriptor >> 1).context("invalid inline document ID")?;
                 return Ok(Some((self.key, id)));
@@ -703,13 +652,13 @@ impl Records<'_> {
             if len == 0 {
                 bail!("empty external posting list");
             }
-            self.posting = self
+            let bytes = self
                 .segment
                 .postings
                 .get(self.postings_offset..end)
                 .context("invalid posting range")?;
             self.postings_offset = end;
-            self.previous_id = None;
+            self.posting = self.segment.decoder(bytes);
         }
     }
 }
@@ -731,13 +680,22 @@ impl Iterator for Records<'_> {
     }
 }
 
-fn validate(lookup: &[u8], postings: &[u8]) -> Result<()> {
-    if lookup.len() < HEADER_SIZE || &lookup[..8] != LOOKUP_MAGIC {
+// Return the number of gaps per packed block. Zero denotes plain varints.
+fn validate(lookup: &[u8], postings: &[u8]) -> Result<u8> {
+    if lookup.len() < HEADER_SIZE
+        || (!lookup.starts_with(LOOKUP_MAGIC) && !lookup.starts_with(LEGACY_LOOKUP_MAGIC))
+    {
         bail!("invalid lookup segment; rebuild the index");
     }
-    if postings.len() < 8 || &postings[..8] != POSTINGS_MAGIC {
+    let block_len = if postings.starts_with(POSTINGS_MAGIC) {
+        posting::COUNT as u8
+    } else if postings.starts_with(b"CODERGP5") {
+        128
+    } else if postings.starts_with(LEGACY_POSTINGS_MAGIC) {
+        0
+    } else {
         bail!("invalid postings segment; rebuild the index");
-    }
+    };
     let key_count = read_u64(&lookup[8..16]) as usize;
     let block_count = read_u64(&lookup[16..24]) as usize;
     if read_u64(&lookup[24..32]) as usize != BLOCK_SIZE
@@ -765,7 +723,7 @@ fn validate(lookup: &[u8], postings: &[u8]) -> Result<()> {
     } else if lookup.len() != HEADER_SIZE {
         bail!("invalid empty lookup segment; rebuild the index");
     }
-    Ok(())
+    Ok(block_len)
 }
 
 fn block_descriptor(lookup: &[u8], index: usize) -> BlockDescriptor {
@@ -774,7 +732,12 @@ fn block_descriptor(lookup: &[u8], index: usize) -> BlockDescriptor {
         first_key: read_u32(&lookup[entry..entry + 4]),
         stream_offset: read_u40(&lookup[entry + 4..entry + 9]),
         postings_base: read_u40(&lookup[entry + 9..entry + 14]),
-        entry_count: u16::from_le_bytes(lookup[entry + 14..entry + 16].try_into().unwrap()),
+        entry_count: if lookup.starts_with(LEGACY_LOOKUP_MAGIC) {
+            u16::from_le_bytes(lookup[entry + 14..entry + 16].try_into().unwrap())
+        } else {
+            lookup[entry + 14].into()
+        },
+        tag: lookup[entry + 15],
     }
 }
 
@@ -850,31 +813,56 @@ fn read_varint(bytes: &mut &[u8]) -> Result<u64> {
     }
 }
 
-fn decode_postings(mut bytes: &[u8]) -> Result<Vec<u32>> {
-    let mut result = Vec::with_capacity(bytes.len());
-    let mut previous = 0_u32;
-    while !bytes.is_empty() {
-        let value = u32::try_from(read_varint(&mut bytes)?)
-            .map_err(|_| anyhow::anyhow!("invalid posting delta; rebuild the index"))?;
-        let id = if result.is_empty() {
-            value
-        } else {
-            previous
-                .checked_add(value)
-                .ok_or_else(|| anyhow::anyhow!("posting ID overflow; rebuild the index"))?
-        };
-        result.push(id);
-        previous = id;
-    }
-    Ok(result)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn streaming_encoder_matches_original_format_with_long_postings() {
+    fn bitmap_and_varint_blocks_share_posting_offsets() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut records = Vec::new();
+        for key in 0..257 {
+            if matches!(key, 1 | 64 | 127 | 129 | 256) {
+                records.extend([(key, 1), (key, 2), (key, 300)]);
+            } else if key == 255 {
+                // A single outlier makes fixed-width IDs expensive in block two.
+                records.push((key, u32::MAX));
+            } else {
+                records.push((key, 1000 + key));
+            }
+        }
+        let meta = write_sorted(directory.path(), 1, 257, records.iter().copied().map(Ok))?;
+        let segment = load(directory.path(), &meta)?;
+        assert_eq!(block_descriptor(&segment.lookup, 0).tag, 12);
+        assert_eq!(block_descriptor(&segment.lookup, 1).tag, 0);
+        for group in records.chunk_by(|a, b| a.0 == b.0) {
+            let expected: Vec<_> = group.iter().map(|pair| pair.1).collect();
+            assert_eq!(segment.postings(group[0].0)?, expected);
+        }
+        assert_eq!(segment.records().collect::<Result<Vec<_>>>()?, records);
+        Ok(())
+    }
+
+    #[test]
+    fn read_128_gap_blocks_in_queries_and_compaction() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        // A four-byte external list: ID 3, a run of 128 unit gaps, then gap 2.
+        let meta = write_legacy(directory.path(), 1, vec![(7, 3), (7, 4), (7, 5), (7, 6)])?;
+        let mut bytes = b"CODERGP5".to_vec();
+        bytes.extend_from_slice(&[3, 0, 0, 2]);
+        fs::write(directory.path().join(&meta.postings), bytes)?;
+        let segment = load(directory.path(), &meta)?;
+        let ids: Vec<_> = (3..=131).chain([133]).collect();
+        assert_eq!(segment.postings(7)?, ids);
+        assert_eq!(
+            segment.records().collect::<Result<Vec<_>>>()?,
+            ids.into_iter().map(|id| (7, id)).collect::<Vec<_>>()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn streaming_encoders_match_and_read_legacy_postings() {
         let directory = tempfile::tempdir().unwrap();
         for mut source in [
             Vec::new(),
@@ -889,7 +877,7 @@ mod tests {
                 records
             },
         ] {
-            let expected = write(directory.path(), 1, source.clone()).unwrap();
+            let expected = write_legacy(directory.path(), 1, source.clone()).unwrap();
             source.sort_unstable();
             source.dedup();
             let actual = write_sorted(
@@ -899,14 +887,19 @@ mod tests {
                 source.iter().copied().map(Ok),
             )
             .unwrap();
-            assert_eq!(
-                fs::read(directory.path().join(actual.lookup)).unwrap(),
-                fs::read(directory.path().join(&expected.lookup)).unwrap()
-            );
-            assert_eq!(
-                fs::read(directory.path().join(actual.postings)).unwrap(),
-                fs::read(directory.path().join(&expected.postings)).unwrap()
-            );
+            for meta in [&expected, &actual] {
+                let segment = load(directory.path(), meta).unwrap();
+                assert_eq!(
+                    segment.records().collect::<Result<Vec<_>>>().unwrap(),
+                    source
+                );
+                for list in source.chunk_by(|a, b| a.0 == b.0) {
+                    assert_eq!(
+                        segment.postings(list[0].0).unwrap(),
+                        list.iter().map(|r| r.1).collect::<Vec<_>>()
+                    );
+                }
+            }
             // Deliberately cut inside global 128-key lookup blocks. A shard
             // boundary must not introduce an extra partial lookup block.
             let cuts = [
@@ -923,11 +916,11 @@ mod tests {
             assert_eq!(parallel.ngrams, expected.ngrams);
             assert_eq!(
                 fs::read(directory.path().join(parallel.lookup)).unwrap(),
-                fs::read(directory.path().join(&expected.lookup)).unwrap()
+                fs::read(directory.path().join(&actual.lookup)).unwrap()
             );
             assert_eq!(
                 fs::read(directory.path().join(parallel.postings)).unwrap(),
-                fs::read(directory.path().join(&expected.postings)).unwrap()
+                fs::read(directory.path().join(&actual.postings)).unwrap()
             );
         }
     }
@@ -979,7 +972,11 @@ mod tests {
             );
             previous = id;
         }
-        assert_eq!(decode_postings(&bytes).unwrap(), ids);
+        let mut decoder = posting::Decoder::new(&bytes, 0);
+        for id in ids {
+            assert_eq!(decoder.next_id().unwrap(), Some(id));
+        }
+        assert_eq!(decoder.next_id().unwrap(), None);
     }
 
     #[test]
@@ -996,7 +993,7 @@ mod tests {
         }
         source.extend([(0, 0), (1_280, 111), (u32::MAX, u32::MAX), (u32::MAX, 0)]);
         source.reverse();
-        let meta = write(directory.path(), 1, source).unwrap();
+        let meta = write_legacy(directory.path(), 1, source).unwrap();
         assert_eq!(meta.ngrams, 301);
         let segment = load(directory.path(), &meta).unwrap();
         assert_eq!(segment.postings(0).unwrap(), vec![0]);
@@ -1010,7 +1007,7 @@ mod tests {
     #[test]
     fn empty_segment_round_trips() {
         let directory = tempfile::tempdir().unwrap();
-        let meta = write(directory.path(), 1, Vec::new()).unwrap();
+        let meta = write_legacy(directory.path(), 1, Vec::new()).unwrap();
         assert_eq!(meta.ngrams, 0);
         let segment = load(directory.path(), &meta).unwrap();
         assert!(segment.postings(0).unwrap().is_empty());
@@ -1027,7 +1024,7 @@ mod tests {
             })
             .collect();
         source.push((u32::MAX, u32::MAX));
-        let meta = write(directory.path(), 1, source.clone()).unwrap();
+        let meta = write_legacy(directory.path(), 1, source.clone()).unwrap();
         let segment = load(directory.path(), &meta).unwrap();
         assert_eq!(
             segment.records().collect::<Result<Vec<_>>>().unwrap(),

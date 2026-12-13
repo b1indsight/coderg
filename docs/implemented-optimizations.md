@@ -88,7 +88,7 @@ flowchart TD
 
 ## 4. 紧凑、不可变的索引段
 
-当前格式版本为 4。一个段包含 `.lookup` 与 `.postings` 两个文件，发布后内容保持不变；manifest 记录当前使用哪些段。[segment.rs](../src/segment.rs)
+新写入的 lookup 使用 `CODERGL5`，仍可读取 `CODERGL4`，新写入的 postings 使用 `CODERGP6`。一个段包含 `.lookup` 与 `.postings` 两个文件，发布后内容保持不变；manifest 记录当前使用哪些段。[segment.rs](../src/segment.rs)
 
 ### 4.1 排序、分块和压缩
 
@@ -96,13 +96,24 @@ flowchart TD
 |---|---|
 | lookup 头部 | 32 字节，包含 magic、键数量、块数量和块大小 |
 | lookup 分块 | 每块最多 128 个有序哈希键 |
-| 块目录 | 每块 16 字节：首键 `u32`、lookup 流偏移 40 位、postings 基址 40 位、条目数 `u16` |
+| 块目录 | 每块 16 字节：首键 `u32`、lookup 流偏移 40 位、postings 基址 40 位、条目数 `u8`、编码标记 `u8` |
 | 块内键 | 首键来自目录，其余键以相邻差值的 varint 编码 |
-| 单文档 posting | 文件 ID 直接内联到 lookup 的 varint 描述符中，无需读取单独的 posting 数据 |
-| 多文档 posting | 有序文件 ID 差分后用 varint 编码；lookup 记录编码数据长度 |
+| 单文档 posting | 文件 ID 内联到 lookup，按块选择定宽数组或 varint 描述符 |
+| 多文档 posting | 首个文件 ID 用 varint，正差值按块选择位压缩或 varint。lookup 记录编码后的字节数 |
 | posting 地址 | 由块基址加之前条目的编码长度推进，减少每个键单独保存完整偏移的开销 |
 
-描述符最低位区分内联 ID 和外部 posting。写入时流式消费已排序记录，单个 posting 的编码缓冲限制为 64 KiB；lookup 的目录和正文使用独立文件游标写入，不保留整个目录。40 位偏移字段可表示的范围小于 1 TiB，写入时会检查上限；磁盘格式仍为版本 4。[segment::write_sorted](../src/segment.rs)
+[lookup 编码器](../src/segment/lookup.rs)按块比较以下两种布局的字节数。键差值使用相同的 varint 编码，选择时只需比较其余部分。两种布局大小相同时保留原编码。
+
+- 标记为 0 时沿用 `CODERGL4` 的交错布局。每个键后跟一个 varint 描述符，最低位表示类型，其余位保存文件 ID 或外部列表的字节长度。
+- 标记为 1 到 33 时，块首是类型位图，每键一位，低位在前。1 表示外部列表，0 表示内联 ID。紧随其后的是按键顺序连续打包的内联 ID，位宽等于标记减一，全部 ID 为 0 时无需数据字节。位图与 ID 数组分别向上取整到整字节。剩余数据流依次写入键差值和对应的外部列表长度，首键省略差值，内联键省略长度。点查跳过未命中键的内联 ID，只累加外部列表长度。
+
+旧目录的条目数最多为 128，高字节始终为 0。新版复用这一字节记录编码标记，目录大小和 postings 内容保持不变。增量更新和合并可以读取混合版本，显式全量重建可转换所有旧段。
+
+写入时流式消费已排序记录，单个 posting 的编码缓冲限制为 64 KiB；lookup 的目录和正文使用独立文件游标写入，不保留整个目录。40 位偏移字段可表示的范围小于 1 TiB，写入时会检查上限。[segment::write_sorted](../src/segment.rs)
+
+[倒排列表编码器](../src/segment/posting.rs)每次处理 16 个差值。对完整块，设 `w` 为最大差值减一后的有效位数。仅当 `2 + 2 × w` 字节严格小于原 varint 长度时，才写入标记字节 0、位宽字节和按低位优先拼接的 16 个“差值减一”。例如连续 16 个差值均为 1 时，整块只占两个字节。其余块和不足 16 个差值的尾部保留原 varint 字节，无需额外标记。
+
+首个 ID 可以为 0，后续差值只能为正，因此 0 只在首个 ID 之后的差值起始位置表示块头。查询和合并共用流式解码器。读取时按段头选择解码方式。`CODERGP4` 使用纯 varint，`CODERGP5` 每块 128 个差值，`CODERGP6` 每块 16 个差值。三种段可以共存，lookup 仍按 128 个键分块。全量重建会重新编码所有列表，增量写入和合并只编码新段。
 
 ### 4.2 mmap 与局部解码
 
@@ -113,7 +124,7 @@ lookup 和 postings 使用只读内存映射。查询先在块目录二分定位
 manifest 当前使用 `manifest.bin`：`CDRGMF01` 格式头和 bincode 2 小端定长编码。
 加载时读入字节缓冲后解码，兼容活动旧 `manifest.json`；二进制文件存在但损坏时不回退
 到旧 JSON。该格式已在本分支基线实现，查询仍需加载完整 manifest，未实现其 mmap。
-索引逻辑和段格式保持 v4；历史 Git tree 缓存不再使用。[格式说明](manifest-format.md)
+倒排列表的编码版本独立于索引逻辑版本和 manifest 版本。[格式说明](manifest-format.md)
 
 写入段文件和 manifest 时，先写临时文件、flush，再 rename 到目标路径；Windows 下替换已有目标前会先删除目标。构建/增量更新先发布段，再更新引用它的 manifest。[manifest 写入](../src/index.rs)
 

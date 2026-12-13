@@ -78,6 +78,15 @@ letter-pair weights, with gains and regressions on individual queries. On vLLM,
 its index is 73.03 MiB versus 62.54 MiB for hash-only weights and 68.72 MiB for
 Chromium pairs. See the [default-weight decision](docs/letter-frequency-weights.md#最新-benchmark-与默认方案).
 
+Each lookup block uses a type bitmap and fixed-width inline document IDs
+when they take less space than tagged varints. Existing lookup blocks remain
+readable. See the [size and query measurements](docs/search-and-indexing.md).
+
+New postings use [adaptive bit packing](docs/implemented-optimizations.md#41-排序分块和压缩)
+for blocks of 16 document ID gaps. The reader also accepts 128-gap blocks
+and plain varint segments in the same index. Run `coderg index /path/to/repository` to repack all
+existing data. Older binaries cannot read newly written postings.
+
 The index stores immutable lookup/postings pairs under `segments/`. Every
 document points to the segment containing its current version, so postings
 from older versions are ignored. A normal edit creates one batched delta;
@@ -197,6 +206,11 @@ The [vLLM experiment report](https://github.com/b1indsight/coderg/blob/5ca67a247
 includes the detailed comparisons and archived evidence.
 
 ## Benchmark against ripgrep
+
+The [vLLM and Chromium comparison](docs/search-and-indexing.md) shows first
+searches without an index and repeated searches with default refresh enabled.
+It also measures full builds, updates after three file edits, index size
+relative to source text, and peak resident memory.
 
 See the [benchmark index](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/README.md) for current results and the
 status of earlier experiments. Historical measurements refer to their archived binaries.
