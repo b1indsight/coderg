@@ -107,3 +107,61 @@ Path('hits.rs').write_text('let x = rare_handler(arg);\nreturn legacy_hook(x);\n
 索引加载中位数分别为 17.80 ms 和 31.11 ms，默认搜索分别为 2834.84 ms 和
 2837.25 ms，差距小于组内波动。所有运行都成功退出，输出与未插桩版本的 37 行逐字节一致。
 因此，在这份源码上，单改 manifest 读取方式对默认搜索没有可辨别的提速。
+
+### Chromium 变化检测实验
+
+在同一份源码上，用 `e9b2e68` 的临时 release 构建测试刷新阶段。实验只测
+变化检测，不含查询和更新倒排索引。未修改默认搜索行为。
+
+#### 全量扫描
+
+macOS arm64，4 个工作线程。每种方式预热一次，之后交替切换先后顺序各跑
+4 轮，比较从读取 Git 身份到确认源文件状态未变的中位数。
+
+| 方法 | 耗时 | 核对结果 |
+| --- | ---: | --- |
+| 原有遍历和逐文件 metadata | 2518 ms | 505,706 条记录一致 |
+| 遍历后按目录调用 getattrlistbulk | 1839 ms | 505,706 条记录一致 |
+
+原型保留 `ignore` 的路径筛选，跳过逐文件 metadata，把路径按 37,945 个父目录分组，
+用 [getattrlistbulk](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/man/man2/getattrlistbulk.2)
+批量获取文件名、类型、大小和修改时间，再排序并与 manifest 核对。
+这里包含遍历两次目录的成本。耗时减少约 27%，仍随目录和文件数增长。
+变化检测覆盖的文件包含不可搜索文件，所以数量高于上文的可搜索文件数。
+
+#### 增量事件
+
+在未修改的 Chromium 目录上，每组预热一次，测 10 次，重复两组。
+以下为两组中位数。增量查询只返回自指定位置起发生变化的路径，
+不含首次建立快照、应用变更或重新判断忽略规则的时间。
+
+| 方法 | 第一次 | 第二次 | 在独立临时目录中写入后立即检查 |
+| --- | ---: | ---: | --- |
+| FSEvents 等待 HistoryDone 后同步刷新 | 10.8 ms | 14.1 ms | 出现漏报 |
+| FSEvents 额外等待标记文件事件 | 319.0 ms | 69.7 ms | 两组均看到四种变更 |
+| Watchman 查询已有服务 | 11.7 ms | 12.4 ms | 两组均看到四种变更 |
+
+FSEvents 原型每次启动一个进程，从操作前记录的事件 ID 回放，开启逐文件事件。
+标记方案把同卷的临时目录加入监听，启动后在其中创建唯一文件，等收到该事件
+再结束。只等历史回放完成时曾漏掉刚刚发生的变化。第二组标记方案的单次耗时
+为 17–469 ms。以上实验没有证明标记可以保证事件完整性。
+
+Watchman 2026.12.07.00 使用 FSEvents 后端，首次 watch 到同步取得 clock
+耗时 5.64 秒。后续每次新建本地 socket 连接，使用上次的 clock 发起
+[query](https://facebook.github.io/watchman/docs/cmd/query)，开启同步，核对返回的
+文件列表为空且服务未重置。临时目录按创建、修改、重命名、删除的顺序测试，
+重命名同时核对新旧路径。每次操作前分别取得事件 ID 和 Watchman clock。
+
+增量检测若用于默认搜索，需要处理事件丢失、服务重启、忽略文件变化以及索引
+与事件位置的对应关系。无法确认变更完整时应回退全量扫描。
+
+#### Windows 范围
+
+当前并行遍历使用的 `ignore 0.4.33` 在 Windows 上缓存目录项元数据。
+对未跟随符号链接的普通文件，[DirEntry::metadata](https://doc.rust-lang.org/std/fs/struct.DirEntry.html#method.metadata)
+无需额外系统调用。macOS 批量读取的收益不能直接套用到 Windows。
+
+本机通过了 `cargo check --locked --target x86_64-pc-windows-gnu` 和对应的
+release 交叉编译。没有 Windows 运行环境，未测 Windows 目录枚举、
+[ReadDirectoryChangesW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-readdirectorychangesw)
+或 [NTFS USN 日志](https://learn.microsoft.com/en-us/windows/win32/fileio/change-journals) 的性能。
