@@ -169,6 +169,7 @@ dependencies = [
  "clap",
  "git2",
  "ignore",
+ "libc",
  "memchr",
  "memmap2",
  "rayon",

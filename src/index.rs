@@ -22,6 +22,10 @@ use crate::{
     compaction, git_state, ngram, segment,
 };
 
+#[cfg(target_os = "macos")]
+#[path = "index/bulk.rs"]
+mod bulk;
+
 #[path = "index/snapshots.rs"]
 mod snapshots;
 
@@ -43,7 +47,7 @@ impl FileCollector<'_> {
     fn visit(&mut self, entry: std::result::Result<DirEntry, ignore::Error>) -> WalkState {
         let state = entry
             .map_err(anyhow::Error::from)
-            .and_then(|entry| file_state(self.root, &entry));
+            .and_then(|entry| file_state(self.root, &entry, true));
         match state {
             Ok(Some(state)) => {
                 if let Ok(files) = &mut self.files {
@@ -766,7 +770,7 @@ fn collect_files(
     if let Some(file_count) = previous_file_count.filter(|&count| count <= MAX_SERIAL_WALK_FILES) {
         let mut files = Vec::with_capacity(file_count);
         for entry in builder.build() {
-            if let Some(state) = file_state(root, &entry?)? {
+            if let Some(state) = file_state(root, &entry?, false)? {
                 files.push(state);
             }
         }
@@ -792,25 +796,37 @@ fn collect_files(
     for batch in batches {
         files.extend(batch);
     }
+    #[cfg(target_os = "macos")]
+    bulk::fill_metadata(root, &mut files)?;
     files.par_sort_unstable_by(|left, right| left.path.cmp(&right.path));
     Ok(files)
 }
 
-fn file_state(root: &Path, entry: &DirEntry) -> Result<Option<FileState>> {
+fn file_state(root: &Path, entry: &DirEntry, parallel: bool) -> Result<Option<FileState>> {
     if !entry.file_type().is_some_and(|kind| kind.is_file()) {
         return Ok(None);
     }
-    let metadata = entry.metadata()?;
+    let path = entry.path().strip_prefix(root)?.to_path_buf();
+    // The macOS parallel walk fills both fields by directory before returning.
+    let (len, modified_nanos) = if cfg!(target_os = "macos") && parallel {
+        (0, 0)
+    } else {
+        metadata_fields(&entry.metadata()?)
+    };
+    Ok(Some(FileState {
+        path,
+        len,
+        modified_nanos,
+    }))
+}
+
+fn metadata_fields(metadata: &fs::Metadata) -> (u64, u128) {
     let modified_nanos = metadata
         .modified()
         .ok()
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |duration| duration.as_nanos());
-    Ok(Some(FileState {
-        path: entry.path().strip_prefix(root)?.to_path_buf(),
-        len: metadata.len(),
-        modified_nanos,
-    }))
+    (metadata.len(), modified_nanos)
 }
 
 fn should_visit(entry: &DirEntry, index_dir: &Path) -> bool {

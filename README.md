@@ -146,6 +146,10 @@ metadata on the calling thread to avoid parallel walker startup and shutdown
 costs. Larger snapshots and initial builds use the parallel walker; candidate
 matching continues to use Rayon. The previous file count is only a scheduling
 hint, so newly added files are still discovered by a complete walk.
+On macOS the parallel walker groups selected files by directory and reads
+sizes and modification times with `getattrlistbulk`. Files missing either
+attribute fall back to individual metadata checks. This runs within the
+command and requires no background service.
 The CLI defaults to 4 Rayon workers, also used as the parallel walker thread
 count. Set `RAYON_NUM_THREADS` to override scanning, sorting, extraction and
 candidate matching. See the [2–10 thread benchmark](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/thread-scaling-2026-09-20.md).
