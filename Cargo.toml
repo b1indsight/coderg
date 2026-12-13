@@ -24,6 +24,9 @@ tempfile = "3.23"
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 
+[build-dependencies]
+cc = "1"
+
 [dev-dependencies]
 sha2 = "0.10"
 

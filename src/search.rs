@@ -48,68 +48,186 @@ pub fn run(
         }
         Err(error) => return Err(error),
     };
-    if !options.no_refresh {
-        match index::refresh(&mut disk_index, requested_index_dir, budget)? {
-            index::RefreshOutcome::Unchanged => {}
-            index::RefreshOutcome::Rebuilt => {
-                eprintln!("coderg: rebuilt index after incremental segments reached 8 MiB");
-                disk_index = index::load_for_search(path, requested_index_dir)?;
-            }
-            index::RefreshOutcome::CommitAdvanced { loaded } => {
-                eprintln!("coderg: advanced index to the current Git tree");
-                if !loaded {
-                    disk_index = index::load_for_search(path, requested_index_dir)?;
-                }
-            }
-            index::RefreshOutcome::Incremental {
-                changed,
-                compaction,
-            } => {
-                if changed > 0 {
-                    eprintln!("coderg: incrementally indexed {changed} changed files");
-                }
-                if !compaction.inputs.is_empty() {
-                    eprintln!(
-                        "coderg: compacted {} {} segments ({} input bytes, {} output bytes)",
-                        compaction.inputs.len(),
-                        if compaction.full {
-                            "base + middle"
-                        } else {
-                            "middle"
-                        },
-                        compaction.input_bytes,
-                        compaction.output_bytes
-                    );
-                }
-                disk_index = index::load_for_search(path, requested_index_dir)?;
-            }
-            index::RefreshOutcome::Snapshot {
-                changed,
-                indexed,
-                reused,
-                compaction,
-            } => {
-                eprintln!(
-                    "coderg: incrementally indexed {changed} changed files (snapshot: {indexed} extracted, {reused} reused)"
-                );
-                if !compaction.inputs.is_empty() {
-                    eprintln!(
-                        "coderg: compacted {} snapshot overlay segments",
-                        compaction.inputs.len()
-                    );
-                }
-                // Snapshot refresh installs the verified manifest and mmaps
-                // before releasing its writer lock.
-            }
-        }
-    }
-
     let strategies = if options.fixed_strings && !options.ignore_case {
         query::fixed_strategy(pattern.as_bytes())
     } else {
         query::literal_strategies(&regex_pattern, options.ignore_case)?
     };
+    if !options.no_refresh {
+        #[cfg(target_os = "macos")]
+        let checkpoint = index::events::begin(&disk_index).map(|cursor| {
+            let directory =
+                index::resolve_index_dir(&disk_index.manifest.root, requested_index_dir);
+            (directory, cursor)
+        });
+        #[cfg(target_os = "macos")]
+        let speculative = match &checkpoint {
+            Some((directory, cursor)) => overlap_search(
+                &mut disk_index,
+                directory,
+                cursor,
+                budget,
+                &strategies,
+                &regex,
+                options,
+            )?,
+            None => None,
+        };
+        #[cfg(not(target_os = "macos"))]
+        let speculative = None;
+        if speculative.is_none() {
+            let outcome = index::refresh(&mut disk_index, requested_index_dir, budget)?;
+            install_refresh(&mut disk_index, path, requested_index_dir, outcome)?;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some((directory, cursor)) = checkpoint {
+            index::events::remember(&disk_index, &directory, cursor);
+        }
+        if let Some(results) = speculative {
+            return print_results(&disk_index, results, options);
+        }
+    }
     let candidates = choose_candidates(&disk_index, &strategies)?;
+    let results = match_candidates(&disk_index, &candidates, &regex, options, |_| true)?;
+    print_results(&disk_index, results, options)
+}
+
+fn install_refresh(
+    disk_index: &mut index::DiskIndex,
+    path: &Path,
+    requested_index_dir: Option<&Path>,
+    outcome: index::RefreshOutcome,
+) -> Result<()> {
+    match outcome {
+        index::RefreshOutcome::Unchanged => {}
+        index::RefreshOutcome::Rebuilt => {
+            eprintln!("coderg: rebuilt index after incremental segments reached 8 MiB");
+            *disk_index = index::load_for_search(path, requested_index_dir)?;
+        }
+        index::RefreshOutcome::CommitAdvanced { loaded } => {
+            eprintln!("coderg: advanced index to the current Git tree");
+            if !loaded {
+                *disk_index = index::load_for_search(path, requested_index_dir)?;
+            }
+        }
+        index::RefreshOutcome::Incremental {
+            changed,
+            compaction,
+        } => {
+            if changed > 0 {
+                eprintln!("coderg: incrementally indexed {changed} changed files");
+            }
+            if !compaction.inputs.is_empty() {
+                eprintln!(
+                    "coderg: compacted {} {} segments ({} input bytes, {} output bytes)",
+                    compaction.inputs.len(),
+                    if compaction.full {
+                        "base + middle"
+                    } else {
+                        "middle"
+                    },
+                    compaction.input_bytes,
+                    compaction.output_bytes
+                );
+            }
+            *disk_index = index::load_for_search(path, requested_index_dir)?;
+        }
+        index::RefreshOutcome::Snapshot {
+            changed,
+            indexed,
+            reused,
+            compaction,
+        } => {
+            eprintln!(
+                "coderg: incrementally indexed {changed} changed files (snapshot: {indexed} extracted, {reused} reused)"
+            );
+            if !compaction.inputs.is_empty() {
+                eprintln!(
+                    "coderg: compacted {} snapshot overlay segments",
+                    compaction.inputs.len()
+                );
+            }
+            // Snapshot refresh installs the verified manifest and mmaps
+            // before releasing its writer lock.
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn overlap_search(
+    index: &mut index::DiskIndex,
+    directory: &Path,
+    cursor: &index::events::Cursor,
+    budget: MemoryBudget,
+    strategies: &[query::GramGroup],
+    regex: &Regex,
+    options: &Options,
+) -> Result<Option<Vec<FileResult>>> {
+    let replay = index::events::overlap(index, directory, cursor, |early| -> Result<_> {
+        let ids = choose_candidates(index, strategies)?;
+        match_candidates(index, &ids, regex, options, |p| !early.contains(p))
+    });
+    // Speculative reads can race a deletion. On an error retry against a
+    // fully refreshed index, without printing any speculative output.
+    let Some((Ok(results), paths)) = replay else {
+        return Ok(None);
+    };
+    reconcile(index, directory, budget, results, &paths, regex, options)
+}
+
+#[cfg(target_os = "macos")]
+fn reconcile(
+    index: &mut index::DiskIndex,
+    directory: &Path,
+    budget: MemoryBudget,
+    mut results: Vec<FileResult>,
+    paths: &std::collections::HashSet<std::path::PathBuf>,
+    regex: &Regex,
+    options: &Options,
+) -> Result<Option<Vec<FileResult>>> {
+    let root = index.manifest.root.clone();
+    let mut kept = std::collections::HashMap::new();
+    if !paths.is_empty() {
+        for result in results.drain(..) {
+            let path = index.document_path(result.id)?;
+            if !paths.contains(path) {
+                kept.insert(path.to_owned(), result);
+            }
+        }
+    }
+    let Some(outcome) = index::events::refresh_paths(index, directory, paths, budget)? else {
+        return Ok(None);
+    };
+    install_refresh(index, &root, Some(directory), outcome)?;
+    if paths.is_empty() {
+        return Ok(Some(results));
+    }
+
+    // Compaction and rebuilds can reassign IDs. Reconcile by path and use
+    // only the final manifest's live, searchable files for the second pass.
+    let mut extra = Vec::new();
+    let mut merged = Vec::new();
+    for id in index.all_document_ids() {
+        let path = index.document_path(id)?;
+        if paths.contains(path) {
+            extra.push(id);
+        } else if let Some(mut result) = kept.remove(path) {
+            result.id = id;
+            merged.push(result);
+        }
+    }
+    merged.extend(match_candidates(index, &extra, regex, options, |_| true)?);
+    Ok(Some(merged))
+}
+
+fn match_candidates(
+    disk_index: &index::DiskIndex,
+    candidates: &[u32],
+    regex: &Regex,
+    options: &Options,
+    include: impl Fn(&Path) -> bool + Sync,
+) -> Result<Vec<FileResult>> {
     let root = &disk_index.manifest.root;
     let results: Vec<Option<FileResult>> = candidates
         .par_iter()
@@ -117,6 +235,9 @@ pub fn run(
             || regex.clone(),
             |regex, &id| -> Result<_> {
                 let path = disk_index.document_path(id)?;
+                if !include(path) {
+                    return Ok(None);
+                }
                 let full_path = root.join(path);
                 let bytes = fs::read(&full_path)
                     .with_context(|| format!("cannot read {}", full_path.display()))?;
@@ -129,9 +250,15 @@ pub fn run(
             },
         )
         .collect::<Result<_>>()?;
-    let mut results: Vec<FileResult> = results.into_iter().flatten().collect();
-    results.sort_by_key(|result| result.id);
+    Ok(results.into_iter().flatten().collect())
+}
 
+fn print_results(
+    disk_index: &index::DiskIndex,
+    mut results: Vec<FileResult>,
+    options: &Options,
+) -> Result<bool> {
+    results.sort_by_key(|result| result.id);
     for result in &results {
         let path = disk_index.document_path(result.id)?;
         if options.files_with_matches {
@@ -307,6 +434,78 @@ mod tests {
             max_count: None,
             no_refresh: false,
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn late_events_replace_speculative_hits_and_publish_the_updated_index() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let dir = root.join(".coderg-index");
+        let budget = "16".parse().unwrap();
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::write(root.join(".ignore"), "*.skip\n").unwrap();
+        for file in ["keep", "edit", "delete", "rename", "binary", "sub/change"] {
+            fs::write(root.join(file), "needle\n").unwrap();
+        }
+        fs::write(root.join("sub/miss"), "absent").unwrap();
+        index::build(&root, None, budget).unwrap();
+        let mut index = index::load_for_search(&root, None).unwrap();
+        let regex = RegexBuilder::new("needle").build().unwrap();
+        let options = options();
+        let hits = match_candidates(&index, &index.all_document_ids(), &regex, &options, |_| {
+            true
+        })
+        .unwrap();
+        assert_eq!(hits.len(), 6);
+
+        fs::write(root.join("edit"), "gone").unwrap();
+        fs::remove_file(root.join("delete")).unwrap();
+        fs::rename(root.join("rename"), root.join("renamed")).unwrap();
+        fs::write(root.join("binary"), b"needle\0").unwrap();
+        fs::write(root.join("sub/change"), "first\nneedle changed").unwrap();
+        fs::write(root.join("sub/miss"), "needle now").unwrap();
+        fs::write(root.join("new"), "needle new").unwrap();
+        fs::write(root.join("sub/ignored.skip"), "needle ignored").unwrap();
+        let paths = [
+            "edit",
+            "delete",
+            "rename",
+            "renamed",
+            "binary",
+            "sub/change",
+            "sub/miss",
+            "new",
+            "sub/ignored.skip",
+        ]
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .collect();
+        let mut merged = reconcile(&mut index, &dir, budget, hits, &paths, &regex, &options)
+            .unwrap()
+            .unwrap();
+        merged.sort_by_key(|r| r.id);
+        let lines: Vec<_> = merged.into_iter().flat_map(|r| r.output).collect();
+        assert_eq!(
+            lines,
+            [
+                "keep:1:needle",
+                "sub/change:2:needle changed",
+                "sub/miss:1:needle now",
+                "new:1:needle new",
+                "renamed:1:needle"
+            ]
+        );
+        let published = index::load_for_search(&root, None).unwrap();
+        let ids = choose_candidates(&published, &query::fixed_strategy(b"needle")).unwrap();
+        let stored = match_candidates(&published, &ids, &regex, &options, |_| true).unwrap();
+        assert_eq!(
+            lines,
+            stored
+                .into_iter()
+                .flat_map(|r| r.output)
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]

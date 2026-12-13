@@ -139,13 +139,28 @@ indexed in the design document; the per-update single-base trials are superseded
 
 The [refresh-path benchmark](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/vllm-refresh-2026-09-07.md)
 measures per-worker snapshot batches, parallel path sorting, and faster manifest
-parsing, including repeated searches and Git state transitions. Refresh still
-checks the complete file tree on every default search.
-When the previous snapshot has at most 512 files, refresh collects and sorts
+parsing, including repeated searches and Git state transitions.
+
+On macOS, default searches with **more than 10,000 files** in the last source
+snapshot use FSEvents history when a matching `fsevents.bin` checkpoint is
+available. A worker starts replay and creates a temporary marker in the index
+directory. After 20 ms the search starts checking candidates while replay
+continues. Before printing results, coderg refreshes reported paths, removes
+stale hits and runs the regex on changed searchable files. The worker exits
+with the command. No daemon or index rebuild is required.
+
+A missing or stale checkpoint, a different volume for the index, ambiguous
+directory or ignore-rule changes, reported event loss, or a one-second
+replay timeout triggers a full walk. The timeout bounds the wait for events
+only. This optimization assumes events through the marker are delivered.
+An unreported gap could leave results stale. The marker can also add latency
+for mid-sized trees. See the [measurements and limitations](docs/interior-alternation.md).
+`--no-refresh` bypasses both replay and scanning.
+
+For a full walk with at most 512 files in the previous snapshot, refresh collects and sorts
 metadata on the calling thread to avoid parallel walker startup and shutdown
 costs. Larger snapshots and initial builds use the parallel walker; candidate
-matching continues to use Rayon. The previous file count is only a scheduling
-hint, so newly added files are still discovered by a complete walk.
+matching continues to use Rayon.
 On macOS the parallel walker groups selected files by directory and reads
 sizes and modification times with `getattrlistbulk`. Files missing either
 attribute fall back to individual metadata checks. This runs within the

@@ -26,6 +26,10 @@ use crate::{
 #[path = "index/bulk.rs"]
 mod bulk;
 
+#[cfg(target_os = "macos")]
+#[path = "index/events.rs"]
+pub(crate) mod events;
+
 #[path = "index/snapshots.rs"]
 mod snapshots;
 
@@ -149,7 +153,11 @@ pub fn build(
     let index_dir = resolve_index_dir(&root, requested_index_dir);
     prepare_index_dir(&root, &index_dir)?;
     let _writer = writer_lock(&index_dir)?;
+    #[cfg(target_os = "macos")]
+    let cursor = events::Cursor::capture(&root);
     let source_state = collect_files(&root, &index_dir, None)?;
+    #[cfg(target_os = "macos")]
+    let large = source_state.len() > events::THRESHOLD;
     let repository_state = git_state::identity(&root)?;
     let mut manifest = Manifest {
         registry: None,
@@ -165,10 +173,16 @@ pub fn build(
         segments: Vec::new(),
     };
     update_identity(&mut manifest, repository_state);
-    if manifest.git_tree.is_some() {
-        return snapshots::build(&index_dir, budget, manifest);
+    let result = if manifest.git_tree.is_some() {
+        snapshots::build(&index_dir, budget, manifest)
+    } else {
+        rebuild(&index_dir, budget, manifest, true)
+    }?;
+    #[cfg(target_os = "macos")]
+    if large && let Some(cursor) = cursor {
+        events::save_current(&index_dir, cursor);
     }
-    rebuild(&index_dir, budget, manifest, true)
+    Ok(result)
 }
 
 // The caller holds the writer lock and supplies the current source snapshot.
@@ -250,11 +264,22 @@ pub fn refresh(
         identity = git_state::identity(&root)?;
         current_state = collect_files(&root, &index_dir, Some(index.source_len()))?;
     }
+    publish_refresh(index, &index_dir, current_state, identity, budget)
+}
+
+// Both full walks and event-based refreshes publish under the writer lock.
+fn publish_refresh(
+    index: &mut DiskIndex,
+    index_dir: &Path,
+    current_state: Vec<FileState>,
+    identity: Option<git_state::GitIdentity>,
+    budget: MemoryBudget,
+) -> Result<RefreshOutcome> {
     if identity
         .as_ref()
         .is_some_and(|identity| identity.tree.is_some())
     {
-        return snapshots::refresh(index, &index_dir, current_state, identity, budget);
+        return snapshots::refresh(index, index_dir, current_state, identity, budget);
     }
     if current_state == index.manifest.source_state {
         if same_identity(&index.manifest, &identity) {
@@ -266,13 +291,13 @@ pub fn refresh(
         write_manifest_file(
             &index_dir.join(manifest::FILE_NAME),
             &manifest,
-            !compaction::small_base(&index_dir, &manifest)?,
+            !compaction::small_base(index_dir, &manifest)?,
         )?;
         return Ok(RefreshOutcome::CommitAdvanced { loaded: false });
     }
     // Always compare with the complete indexed worktree, including dirty
     // content. Git status against the new HEAD cannot describe that diff.
-    write_incremental(index, &index_dir, current_state, identity, budget)
+    write_incremental(index, index_dir, current_state, identity, budget)
 }
 
 fn same_publication(directory: &Path, loaded: &Manifest) -> Result<bool> {
@@ -762,10 +787,19 @@ fn collect_files(
     index_dir: &Path,
     previous_file_count: Option<usize>,
 ) -> Result<Vec<FileState>> {
+    collect_selected(root, index_dir, previous_file_count, |_| true)
+}
+
+fn collect_selected(
+    root: &Path,
+    index_dir: &Path,
+    previous_file_count: Option<usize>,
+    selected: impl Fn(&Path) -> bool + Send + Sync + 'static,
+) -> Result<Vec<FileState>> {
     let mut builder = WalkBuilder::new(root);
     builder.hidden(false).follow_links(false).filter_entry({
         let index_dir = index_dir.to_path_buf();
-        move |entry| should_visit(entry, &index_dir)
+        move |entry| should_visit(entry, &index_dir) && selected(entry.path())
     });
     if let Some(file_count) = previous_file_count.filter(|&count| count <= MAX_SERIAL_WALK_FILES) {
         let mut files = Vec::with_capacity(file_count);
