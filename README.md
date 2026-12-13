@@ -141,33 +141,23 @@ The [refresh-path benchmark](https://github.com/b1indsight/coderg/blob/5ca67a247
 measures per-worker snapshot batches, parallel path sorting, and faster manifest
 parsing, including repeated searches and Git state transitions.
 
-On macOS, default searches with **more than 20,000 files** in the last source
-snapshot use FSEvents history when a matching `fsevents.bin` checkpoint is
-available. A worker waits until at least 20 ms have elapsed since the search
-began, then replays the project's history until FSEvents signals `HistoryDone`.
-Regex compilation and index loading count toward the delay. Candidate matching
-can run in parallel with both the wait and replay. Before printing results,
-coderg refreshes reported paths, removes stale hits and runs the regex on
-changed searchable files. The worker exits with the command.
-No daemon or index rebuild is required.
+On macOS, default searches can replay FSEvents history when the last snapshot
+contains **more than 20,000 files** and the index has a valid `fsevents.bin`
+checkpoint. A worker starts replay at least 20 ms after the search begins.
+Candidate matching runs in parallel. Once replay finishes, coderg checks
+changed paths and replaces stale matches before printing results.
 
-A missing or stale checkpoint, a different volume for the index, ambiguous
-directory or ignore-rule changes, reported event loss, or a one-second
-replay timeout triggers a full walk. The timeout bounds the wait for events
-only. The 20 ms delay gives recent writes time to enter the journal.
-`HistoryDone` confirms that replay finished. A write still missing from the
-journal can leave results stale. Replay can add latency for mid-sized trees.
-See the [measurements and limitations](docs/interior-alternation.md).
-`--no-refresh` bypasses both replay and scanning.
+The delay gives recent writes time to enter the journal. A write still missing
+at replay time can leave results stale. A one-second replay timeout, reported
+event loss, ambiguous directory changes or invalid checkpoints trigger a full
+walk. No daemon or index rebuild is required. `--no-refresh` skips both paths.
+See [measurements and limitations](docs/interior-alternation.md).
 
-For a full walk with at most 512 files in the previous snapshot, refresh collects and sorts
-metadata on the calling thread to avoid parallel walker startup and shutdown
-costs. Larger snapshots and initial builds use the parallel walker; candidate
-matching continues to use Rayon.
-On macOS the parallel walker groups selected files by directory and reads
-sizes and modification times with `getattrlistbulk`. Files missing either
-attribute fall back to individual metadata checks. This runs within the
-command and requires no background service.
+Full walks use the calling thread for snapshots of at most 512 files. Larger
+snapshots and initial builds use the parallel walker. On macOS it batches
+metadata reads by directory with `getattrlistbulk` and checks files with
+missing attributes individually.
+
 The CLI defaults to 4 Rayon workers, also used as the parallel walker thread
 count. Set `RAYON_NUM_THREADS` to override scanning, sorting, extraction and
 candidate matching. See the [2–10 thread benchmark](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/thread-scaling-2026-09-20.md).

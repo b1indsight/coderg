@@ -23,11 +23,9 @@ use crate::{
 };
 
 #[cfg(target_os = "macos")]
-#[path = "index/bulk.rs"]
 mod bulk;
 
 #[cfg(target_os = "macos")]
-#[path = "index/events.rs"]
 pub(crate) mod events;
 
 #[path = "index/snapshots.rs"]
@@ -180,7 +178,7 @@ pub fn build(
     }?;
     #[cfg(target_os = "macos")]
     if large && let Some(cursor) = cursor {
-        events::save_current(&index_dir, cursor);
+        cursor.save_current(&index_dir);
     }
     Ok(result)
 }

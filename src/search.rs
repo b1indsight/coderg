@@ -55,25 +55,30 @@ pub fn run(
     } else {
         query::literal_strategies(&regex_pattern, options.ignore_case)?
     };
+    let search = |index: &index::DiskIndex| {
+        let ids = choose_candidates(index, &strategies)?;
+        match_candidates(index, &ids, &regex, options)
+    };
     if !options.no_refresh {
         #[cfg(target_os = "macos")]
-        let checkpoint = index::events::begin(&disk_index, search_start).map(|pending| {
-            let directory =
-                index::resolve_index_dir(&disk_index.manifest.root, requested_index_dir);
-            (directory, pending)
-        });
+        let replay = index::events::Replay::begin(&disk_index, requested_index_dir, search_start);
+        // A speculative read can race a deletion. Retry after a full refresh
+        // on any read or replay failure, before printing any results.
         #[cfg(target_os = "macos")]
-        let speculative = match &checkpoint {
-            Some((directory, pending)) => overlap_search(
+        let speculative = if let Some(worker) = &replay
+            && let Some((Ok(hits), paths)) = worker.overlap(&disk_index, || search(&disk_index))
+        {
+            reconcile(
                 &mut disk_index,
-                directory,
-                pending,
+                &worker.directory,
                 budget,
-                &strategies,
+                hits,
+                &paths,
                 &regex,
                 options,
-            )?,
-            None => None,
+            )?
+        } else {
+            None
         };
         #[cfg(not(target_os = "macos"))]
         let speculative = None;
@@ -82,16 +87,14 @@ pub fn run(
             install_refresh(&mut disk_index, path, requested_index_dir, outcome)?;
         }
         #[cfg(target_os = "macos")]
-        if let Some((directory, pending)) = checkpoint {
-            index::events::remember(&disk_index, &directory, pending.cursor);
+        if let Some(replay) = replay {
+            replay.remember(&disk_index);
         }
         if let Some(results) = speculative {
             return print_results(&disk_index, results, options);
         }
     }
-    let candidates = choose_candidates(&disk_index, &strategies)?;
-    let results = match_candidates(&disk_index, &candidates, &regex, options)?;
-    print_results(&disk_index, results, options)
+    print_results(&disk_index, search(&disk_index)?, options)
 }
 
 fn install_refresh(
@@ -154,28 +157,6 @@ fn install_refresh(
         }
     }
     Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn overlap_search(
-    index: &mut index::DiskIndex,
-    directory: &Path,
-    pending: &index::events::Pending,
-    budget: MemoryBudget,
-    strategies: &[query::GramGroup],
-    regex: &Regex,
-    options: &Options,
-) -> Result<Option<Vec<FileResult>>> {
-    let replay = index::events::overlap(index, directory, pending, || -> Result<_> {
-        let ids = choose_candidates(index, strategies)?;
-        match_candidates(index, &ids, regex, options)
-    });
-    // Speculative reads can race a deletion. On an error retry against a
-    // fully refreshed index, without printing any speculative output.
-    let Some((Ok(results), paths)) = replay else {
-        return Ok(None);
-    };
-    reconcile(index, directory, budget, results, &paths, regex, options)
 }
 
 #[cfg(target_os = "macos")]
