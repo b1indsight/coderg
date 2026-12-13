@@ -141,7 +141,7 @@ The [refresh-path benchmark](https://github.com/b1indsight/coderg/blob/5ca67a247
 measures per-worker snapshot batches, parallel path sorting, and faster manifest
 parsing, including repeated searches and Git state transitions.
 
-On macOS, default searches with **more than 10,000 files** in the last source
+On macOS, default searches with **more than 20,000 files** in the last source
 snapshot use FSEvents history when a matching `fsevents.bin` checkpoint is
 available. A worker waits until at least 20 ms have elapsed since the search
 began, then replays the project's history until FSEvents signals `HistoryDone`.

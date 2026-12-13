@@ -252,7 +252,7 @@ fn large_search_tracks_changes_and_recovers_from_an_invalid_event_cursor() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let checkpoint = root.join(".coderg-index/fsevents.bin");
-    for i in 0..10_000 {
+    for i in 0..20_000 {
         fs::write(root.join(format!("file-{i}")), "").unwrap();
     }
     assert!(coderg(root, &["index"]).status.success());

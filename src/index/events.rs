@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) const THRESHOLD: usize = 10_000;
+pub(crate) const THRESHOLD: usize = 20_000;
 const REPLAY_DELAY: Duration = Duration::from_millis(20);
 const TIMEOUT: Duration = Duration::from_secs(1);
 const CHECKPOINT: &str = "fsevents.bin";
