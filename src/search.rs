@@ -28,6 +28,8 @@ pub fn run(
     options: &Options,
     budget: MemoryBudget,
 ) -> Result<bool> {
+    #[cfg(target_os = "macos")]
+    let search_start = std::time::Instant::now();
     let regex_pattern = if options.fixed_strings {
         regex::escape(pattern)
     } else {
@@ -55,17 +57,17 @@ pub fn run(
     };
     if !options.no_refresh {
         #[cfg(target_os = "macos")]
-        let checkpoint = index::events::begin(&disk_index).map(|cursor| {
+        let checkpoint = index::events::begin(&disk_index, search_start).map(|pending| {
             let directory =
                 index::resolve_index_dir(&disk_index.manifest.root, requested_index_dir);
-            (directory, cursor)
+            (directory, pending)
         });
         #[cfg(target_os = "macos")]
         let speculative = match &checkpoint {
-            Some((directory, cursor)) => overlap_search(
+            Some((directory, pending)) => overlap_search(
                 &mut disk_index,
                 directory,
-                cursor,
+                pending,
                 budget,
                 &strategies,
                 &regex,
@@ -80,15 +82,15 @@ pub fn run(
             install_refresh(&mut disk_index, path, requested_index_dir, outcome)?;
         }
         #[cfg(target_os = "macos")]
-        if let Some((directory, cursor)) = checkpoint {
-            index::events::remember(&disk_index, &directory, cursor);
+        if let Some((directory, pending)) = checkpoint {
+            index::events::remember(&disk_index, &directory, pending.cursor);
         }
         if let Some(results) = speculative {
             return print_results(&disk_index, results, options);
         }
     }
     let candidates = choose_candidates(&disk_index, &strategies)?;
-    let results = match_candidates(&disk_index, &candidates, &regex, options, |_| true)?;
+    let results = match_candidates(&disk_index, &candidates, &regex, options)?;
     print_results(&disk_index, results, options)
 }
 
@@ -158,15 +160,15 @@ fn install_refresh(
 fn overlap_search(
     index: &mut index::DiskIndex,
     directory: &Path,
-    cursor: &index::events::Cursor,
+    pending: &index::events::Pending,
     budget: MemoryBudget,
     strategies: &[query::GramGroup],
     regex: &Regex,
     options: &Options,
 ) -> Result<Option<Vec<FileResult>>> {
-    let replay = index::events::overlap(index, directory, cursor, |early| -> Result<_> {
+    let replay = index::events::overlap(index, directory, pending, || -> Result<_> {
         let ids = choose_candidates(index, strategies)?;
-        match_candidates(index, &ids, regex, options, |p| !early.contains(p))
+        match_candidates(index, &ids, regex, options)
     });
     // Speculative reads can race a deletion. On an error retry against a
     // fully refreshed index, without printing any speculative output.
@@ -217,7 +219,7 @@ fn reconcile(
             merged.push(result);
         }
     }
-    merged.extend(match_candidates(index, &extra, regex, options, |_| true)?);
+    merged.extend(match_candidates(index, &extra, regex, options)?);
     Ok(Some(merged))
 }
 
@@ -226,7 +228,6 @@ fn match_candidates(
     candidates: &[u32],
     regex: &Regex,
     options: &Options,
-    include: impl Fn(&Path) -> bool + Sync,
 ) -> Result<Vec<FileResult>> {
     let root = &disk_index.manifest.root;
     let results: Vec<Option<FileResult>> = candidates
@@ -235,9 +236,6 @@ fn match_candidates(
             || regex.clone(),
             |regex, &id| -> Result<_> {
                 let path = disk_index.document_path(id)?;
-                if !include(path) {
-                    return Ok(None);
-                }
                 let full_path = root.join(path);
                 let bytes = fs::read(&full_path)
                     .with_context(|| format!("cannot read {}", full_path.display()))?;
@@ -453,10 +451,7 @@ mod tests {
         let mut index = index::load_for_search(&root, None).unwrap();
         let regex = RegexBuilder::new("needle").build().unwrap();
         let options = options();
-        let hits = match_candidates(&index, &index.all_document_ids(), &regex, &options, |_| {
-            true
-        })
-        .unwrap();
+        let hits = match_candidates(&index, &index.all_document_ids(), &regex, &options).unwrap();
         assert_eq!(hits.len(), 6);
 
         fs::write(root.join("edit"), "gone").unwrap();
@@ -498,7 +493,7 @@ mod tests {
         );
         let published = index::load_for_search(&root, None).unwrap();
         let ids = choose_candidates(&published, &query::fixed_strategy(b"needle")).unwrap();
-        let stored = match_candidates(&published, &ids, &regex, &options, |_| true).unwrap();
+        let stored = match_candidates(&published, &ids, &regex, &options).unwrap();
         assert_eq!(
             lines,
             stored

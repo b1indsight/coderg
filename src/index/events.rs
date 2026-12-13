@@ -8,7 +8,7 @@ use std::{
 };
 
 pub(crate) const THRESHOLD: usize = 10_000;
-const HEAD_START: Duration = Duration::from_millis(20);
+const REPLAY_DELAY: Duration = Duration::from_millis(20);
 const TIMEOUT: Duration = Duration::from_secs(1);
 const CHECKPOINT: &str = "fsevents.bin";
 
@@ -16,8 +16,6 @@ unsafe extern "C" {
     fn FSEventsGetCurrentEventId() -> u64;
     fn coderg_replay(
         root: *const c_char,
-        directory: *const c_char,
-        marker: *const c_char,
         since: u64,
         timeout_ns: u64,
         emit: extern "C" fn(*mut c_void, *const c_char, u32),
@@ -81,11 +79,19 @@ pub(super) fn save_current(directory: &Path, cursor: Cursor) {
     }
 }
 
-pub(crate) fn begin(index: &DiskIndex) -> Option<Cursor> {
+pub(crate) struct Pending {
+    pub(crate) cursor: Cursor,
+    search_start: Instant,
+}
+
+pub(crate) fn begin(index: &DiskIndex, search_start: Instant) -> Option<Pending> {
     if index.source_len() <= THRESHOLD {
         return None;
     }
-    Cursor::capture(&index.manifest.root)
+    Some(Pending {
+        cursor: Cursor::capture(&index.manifest.root)?,
+        search_start,
+    })
 }
 
 pub(crate) fn remember(index: &DiskIndex, directory: &Path, cursor: Cursor) {
@@ -159,18 +165,12 @@ extern "C" fn receive(context: *mut c_void, path: *const c_char, flags: u32) {
 
 fn replay(log: &Log<'_>, since: u64, timeout: Duration) -> Option<()> {
     let start = Instant::now();
-    let temp = tempfile::tempdir_in(log.directory).ok()?;
-    let string = |p: &Path| CString::new(p.as_os_str().as_bytes()).ok();
-    let root = string(log.root)?;
-    let directory = string(log.directory)?;
-    let marker = string(&temp.path().join("ready"))?;
-    // SAFETY: the strings, callback context and referenced paths are valid
+    let root = CString::new(log.root.as_os_str().as_bytes()).ok()?;
+    // SAFETY: the root path, callback context and referenced paths are valid
     // throughout this synchronous call. Only the mutex-protected set changes.
     let ok = unsafe {
         coderg_replay(
             root.as_ptr(),
-            directory.as_ptr(),
-            marker.as_ptr(),
             since,
             timeout.saturating_sub(start.elapsed()).as_nanos() as u64,
             receive,
@@ -180,13 +180,14 @@ fn replay(log: &Log<'_>, since: u64, timeout: Duration) -> Option<()> {
     (ok && start.elapsed() <= timeout).then_some(())
 }
 
-/// Start candidate matching after 20 ms while the event stream keeps draining.
+/// Search the snapshot while waiting for recent writes to enter FSEvents history.
 pub(crate) fn overlap<T>(
     index: &DiskIndex,
     directory: &Path,
-    now: &Cursor,
-    search: impl FnOnce(&HashSet<PathBuf>) -> T,
+    pending: &Pending,
+    search: impl FnOnce() -> T,
 ) -> Option<(T, HashSet<PathBuf>)> {
+    let now = &pending.cursor;
     let checkpoint: Checkpoint = snapshots::read(&directory.join(CHECKPOINT))?;
     if checkpoint.stamp != index.mapped.as_ref()?.stamp
         || checkpoint.cursor.id == 0
@@ -207,13 +208,16 @@ pub(crate) fn overlap<T>(
         paths: Mutex::new(Some(HashSet::new())),
     };
     let result = std::thread::scope(|scope| {
-        let start = Instant::now();
         let worker = std::thread::Builder::new()
-            .spawn_scoped(scope, || replay(&log, checkpoint.cursor.id, TIMEOUT))
+            .spawn_scoped(scope, || {
+                // Index loading and regex compilation already count toward this delay.
+                if let Some(remaining) = REPLAY_DELAY.checked_sub(pending.search_start.elapsed()) {
+                    std::thread::sleep(remaining);
+                }
+                replay(&log, checkpoint.cursor.id, TIMEOUT)
+            })
             .ok()?;
-        std::thread::sleep(HEAD_START.saturating_sub(start.elapsed()));
-        let early = log.paths.lock().ok()?.clone()?;
-        let result = search(&early);
+        let result = search();
         worker.join().ok()??;
         Some(result)
     })?;
@@ -263,7 +267,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn replay_timeout_leaves_no_marker() {
+    fn history_completes_without_writing_a_marker() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        // This directory deliberately does not exist. Replay only needs the root.
+        let directory = root.join(".coderg-index");
+        let log = Log {
+            root: &root,
+            directory: &directory,
+            paths: Mutex::new(Some(HashSet::new())),
+        };
+        let cursor = Cursor::capture(&root).unwrap();
+        assert!(replay(&log, cursor.id, Duration::from_secs(5)).is_some());
+        assert!(!directory.exists());
+    }
+
+    #[test]
+    fn replay_rejects_expired_deadline() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let directory = root.join(".coderg-index");
@@ -287,7 +307,7 @@ mod tests {
             directory: &directory,
             paths: Mutex::new(Some(HashSet::new())),
         };
-        log.record(&directory.join("marker"), 0x10000);
+        log.record(&directory.join(CHECKPOINT), 0x10000);
         log.record(&directory.join("segments"), 0x20000);
         log.record(&root.join("sub/file"), 0x10100);
         log.record(&root.join("sub/file"), 0x11000);
