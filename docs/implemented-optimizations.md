@@ -88,7 +88,7 @@ flowchart TD
 
 ## 4. 紧凑、不可变的索引段
 
-当前格式版本为 4。一个段包含 `.lookup` 与 `.postings` 两个文件，发布后内容保持不变；manifest 记录当前使用哪些段。[segment.rs](../src/segment.rs)
+lookup 使用 `CODERGL4`，新写入的 postings 使用 `CODERGP5`。一个段包含 `.lookup` 与 `.postings` 两个文件，发布后内容保持不变；manifest 记录当前使用哪些段。[segment.rs](../src/segment.rs)
 
 ### 4.1 排序、分块和压缩
 
@@ -99,10 +99,14 @@ flowchart TD
 | 块目录 | 每块 16 字节：首键 `u32`、lookup 流偏移 40 位、postings 基址 40 位、条目数 `u16` |
 | 块内键 | 首键来自目录，其余键以相邻差值的 varint 编码 |
 | 单文档 posting | 文件 ID 直接内联到 lookup 的 varint 描述符中，无需读取单独的 posting 数据 |
-| 多文档 posting | 有序文件 ID 差分后用 varint 编码；lookup 记录编码数据长度 |
+| 多文档 posting | 首个文件 ID 用 varint，正差值按块选择位压缩或 varint。lookup 记录编码后的字节数 |
 | posting 地址 | 由块基址加之前条目的编码长度推进，减少每个键单独保存完整偏移的开销 |
 
-描述符最低位区分内联 ID 和外部 posting。写入时流式消费已排序记录，单个 posting 的编码缓冲限制为 64 KiB；lookup 的目录和正文使用独立文件游标写入，不保留整个目录。40 位偏移字段可表示的范围小于 1 TiB，写入时会检查上限；磁盘格式仍为版本 4。[segment::write_sorted](../src/segment.rs)
+描述符最低位区分内联 ID 和外部 posting。写入时流式消费已排序记录，单个 posting 的编码缓冲限制为 64 KiB；lookup 的目录和正文使用独立文件游标写入，不保留整个目录。40 位偏移字段可表示的范围小于 1 TiB，写入时会检查上限。[segment::write_sorted](../src/segment.rs)
+
+[倒排列表编码器](../src/segment/posting.rs)每次处理 128 个差值。对完整块，设 `w` 为最大差值减一后的有效位数。仅当 `2 + 16 × w` 字节严格小于原 varint 长度时，才写入标记字节 0、位宽字节和按低位优先拼接的 128 个“差值减一”。例如连续 128 个差值均为 1 时，整块只占两个字节。其余块和不足 128 个差值的尾部保留原 varint 字节，无需额外标记。
+
+首个 ID 可以为 0，后续差值只能为正，因此 0 只在首个 ID 之后的差值起始位置表示块头。查询和合并共用流式解码器。旧 `CODERGP4` 段仍按纯 varint 解码，新旧段可以共存。全量重建会重新编码所有列表，增量写入和合并只编码新段。
 
 ### 4.2 mmap 与局部解码
 
@@ -113,7 +117,7 @@ lookup 和 postings 使用只读内存映射。查询先在块目录二分定位
 manifest 当前使用 `manifest.bin`：`CDRGMF01` 格式头和 bincode 2 小端定长编码。
 加载时读入字节缓冲后解码，兼容活动旧 `manifest.json`；二进制文件存在但损坏时不回退
 到旧 JSON。该格式已在本分支基线实现，查询仍需加载完整 manifest，未实现其 mmap。
-索引逻辑和段格式保持 v4；历史 Git tree 缓存不再使用。[格式说明](manifest-format.md)
+倒排列表的编码版本独立于索引逻辑版本和 manifest 版本。[格式说明](manifest-format.md)
 
 写入段文件和 manifest 时，先写临时文件、flush，再 rename 到目标路径；Windows 下替换已有目标前会先删除目标。构建/增量更新先发布段，再更新引用它的 manifest。[manifest 写入](../src/index.rs)
 
