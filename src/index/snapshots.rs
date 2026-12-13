@@ -103,7 +103,7 @@ fn config() -> impl bincode::config::Config {
         .with_limit::<268_435_456>()
 }
 
-fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
+pub(super) fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
     // A missing, incompatible or torn cache is a miss, never authority over the
     // published manifest. Bound allocation even for a damaged local cache.
     if fs::metadata(path).ok()?.len() > 268_435_456 {
@@ -119,7 +119,7 @@ fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
     (used == payload.len()).then_some(value)
 }
 
-fn write<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+pub(super) fn write<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let parent = path.parent().context("cache has no parent")?;
     fs::create_dir_all(parent)?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;

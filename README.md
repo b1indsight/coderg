@@ -139,13 +139,25 @@ indexed in the design document; the per-update single-base trials are superseded
 
 The [refresh-path benchmark](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/vllm-refresh-2026-09-07.md)
 measures per-worker snapshot batches, parallel path sorting, and faster manifest
-parsing, including repeated searches and Git state transitions. Refresh still
-checks the complete file tree on every default search.
-When the previous snapshot has at most 512 files, refresh collects and sorts
-metadata on the calling thread to avoid parallel walker startup and shutdown
-costs. Larger snapshots and initial builds use the parallel walker; candidate
-matching continues to use Rayon. The previous file count is only a scheduling
-hint, so newly added files are still discovered by a complete walk.
+parsing, including repeated searches and Git state transitions.
+
+On macOS, default searches can replay FSEvents history when the last snapshot
+contains **more than 20,000 files** and the index has a valid `fsevents.bin`
+checkpoint. A worker starts replay at least 20 ms after the search begins.
+Candidate matching runs in parallel. Once replay finishes, coderg checks
+changed paths and replaces stale matches before printing results.
+
+The delay gives recent writes time to enter the journal. A write still missing
+at replay time can leave results stale. A one-second replay timeout, reported
+event loss, ambiguous directory changes or invalid checkpoints trigger a full
+walk. No daemon or index rebuild is required. `--no-refresh` skips both paths.
+See [measurements and limitations](docs/interior-alternation.md).
+
+Full walks use the calling thread for snapshots of at most 512 files. Larger
+snapshots and initial builds use the parallel walker. On macOS it batches
+metadata reads by directory with `getattrlistbulk` and checks files with
+missing attributes individually.
+
 The CLI defaults to 4 Rayon workers, also used as the parallel walker thread
 count. Set `RAYON_NUM_THREADS` to override scanning, sorting, extraction and
 candidate matching. See the [2–10 thread benchmark](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/thread-scaling-2026-09-20.md).

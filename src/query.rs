@@ -77,8 +77,32 @@ fn collect_required_literals(hir: &Hir, class_limit: usize, groups: &mut Vec<Lit
         HirKind::Repetition(repetition) if repetition.min > 0 => {
             collect_required_literals(&repetition.sub, class_limit, groups);
         }
-        // Optional repetitions and individual alternation branches are not
-        // required. Only the complete expression's extracted unions are safe.
+        // Prefix/suffix extraction can miss literals inside alternatives.
+        // Each branch must contribute a complete group to the same OR.
+        HirKind::Alternation(branches)
+            if groups.is_empty() && branches.len() <= MAX_LITERAL_VARIANTS =>
+        {
+            let mut union = Vec::new();
+            for branch in branches {
+                let mut required = Vec::new();
+                collect_required_literals(branch, class_limit, &mut required);
+                // Prefer fewer alternatives to conserve the lookup budget,
+                // then longer literals for more selective index keys.
+                let Some(group) = required.into_iter().min_by_key(|group| {
+                    (
+                        group.len(),
+                        std::cmp::Reverse(group.iter().map(Vec::len).min()),
+                    )
+                }) else {
+                    return;
+                };
+                if union.len() + group.len() > MAX_LITERAL_VARIANTS {
+                    return;
+                }
+                union.extend(group);
+            }
+            push_literal_group(union, groups);
+        }
         _ => {}
     }
 }
@@ -206,6 +230,39 @@ mod tests {
     fn alternation_becomes_a_union() {
         let strategies = literal_strategies("foobar|quuxxx", false).unwrap();
         assert!(strategies.iter().any(|strategy| strategy.len() == 2));
+    }
+
+    #[test]
+    fn filters_interior_literals_only_with_complete_alternation_coverage() {
+        let pattern = r"\w+\s*=\s*rare_handler\(.*|\s*return\s+legacy_hook\(.+";
+        let documents = [
+            b"let x = rare_handler(arg);".to_vec(),
+            b"return legacy_hook(x);".to_vec(),
+        ];
+        assert_eq!(literal_strategies(pattern, false).unwrap()[0].len(), 2);
+        assert_filter_preserves_matches(pattern, false, &documents);
+        assert!(
+            literal_strategies(&format!("{pattern}|x?"), false)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn skips_an_oversized_interior_union_without_truncating_it() {
+        let branches = (1..=65)
+            .map(|i| format!(r".{{{i},}}[ab]{i:02}.*"))
+            .collect::<Vec<_>>();
+        let at_limit = branches[..64].join("|");
+        assert_eq!(
+            literal_strategies(&at_limit, false).unwrap()[0].len(),
+            MAX_LITERAL_VARIANTS
+        );
+        assert!(
+            literal_strategies(&branches.join("|"), false)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     fn groups_for(pattern: &str) -> Vec<LiteralGroup> {

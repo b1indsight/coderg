@@ -245,3 +245,40 @@ fn coderg(root: &std::path::Path, arguments: &[&str]) -> std::process::Output {
     command.args(arguments).arg(root);
     command.output().unwrap()
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn large_search_tracks_changes_and_recovers_from_an_invalid_event_cursor() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let checkpoint = root.join(".coderg-index/fsevents.bin");
+    for i in 0..20_000 {
+        fs::write(root.join(format!("file-{i}")), "").unwrap();
+    }
+    assert!(coderg(root, &["index"]).status.success());
+    assert!(!checkpoint.exists());
+
+    fs::write(root.join("first"), "needle old").unwrap();
+    assert!(coderg(root, &["index"]).status.success());
+    let original = fs::read(&checkpoint).unwrap();
+    fs::write(root.join("first"), "gone").unwrap();
+    fs::write(root.join("second"), "needle new").unwrap();
+    let search = coderg(root, &["search", "needle"]);
+    assert!(search.status.success(), "{:?}", search.stderr);
+    assert_eq!(search.stdout, b"second:1:needle new\n");
+    let advanced = fs::read(&checkpoint).unwrap();
+    assert_ne!(original, advanced);
+    let cached = coderg(root, &["search", "--no-refresh", "needle"]);
+    assert_eq!(cached.stdout, search.stdout);
+    assert_eq!(fs::read(&checkpoint).unwrap(), advanced);
+
+    fs::write(root.join(".ignore"), "second\n").unwrap();
+    fs::write(root.join("third"), "needle third").unwrap();
+    let changed_rules = coderg(root, &["search", "-l", "needle"]);
+    assert_eq!(changed_rules.stdout, b"third\n");
+    fs::write(&checkpoint, b"broken").unwrap();
+    fs::rename(root.join("third"), root.join("fourth")).unwrap();
+    let recovered = coderg(root, &["search", "-c", "needle"]);
+    assert_eq!(recovered.stdout, b"fourth:1\n");
+    assert_ne!(fs::read(&checkpoint).unwrap(), b"broken");
+}

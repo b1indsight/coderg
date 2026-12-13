@@ -28,7 +28,15 @@ struct DocumentSlot {
     tail: usize,
 }
 
+#[cfg(target_os = "macos")]
+pub fn file_stamp(meta: &std::fs::Metadata) -> (u64, u64, i64, i64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), meta.ino(), meta.mtime(), meta.mtime_nsec())
+}
+
 pub struct View {
+    #[cfg(target_os = "macos")]
+    pub stamp: (u64, u64, i64, i64),
     bytes: Bytes,
     source_offset: usize,
     source_count: usize,
@@ -78,7 +86,8 @@ impl Cursor<'_> {
 impl View {
     pub fn open(path: &Path) -> Result<Option<(Manifest, Self)>> {
         let file = File::open(resolve_path(path)?)?;
-        let len = file.metadata()?.len();
+        let metadata = file.metadata()?;
+        let len = metadata.len();
         if len == 0 || len > 1_073_741_824 {
             bail!("invalid manifest size");
         }
@@ -144,6 +153,8 @@ impl View {
         Ok(Some((
             manifest,
             Self {
+                #[cfg(target_os = "macos")]
+                stamp: file_stamp(&metadata),
                 bytes,
                 source_offset,
                 source_count,
