@@ -14,7 +14,7 @@ bincode payload。校验和同时用作发布身份，payload 新增文档注册
 `CDRGMF01` 封装和段字节格式不变。下文 v4 兼容性描述属于更新前基线。
 见[字母频率权重](letter-frequency-weights.md)。
 
-[分块位压缩](implemented-optimizations.md#41-排序分块和压缩)单独将新 postings 文件升至 `CODERGP6`，兼容读取 `CODERGP4` 和 `CODERGP5`。lookup、manifest 和索引逻辑版本均不受这次编码调整影响。
+[分块位压缩](implemented-optimizations.md#41-排序分块和压缩)单独将新 postings 文件升至 `CODERGP6`，兼容读取 `CODERGP4` 和 `CODERGP5`。随后[按块选择内联 ID 编码](implemented-optimizations.md#41-排序分块和压缩)将新 lookup 文件升至 `CODERGL5`，兼容读取 `CODERGL4`。这两次调整均未改变 manifest 和索引逻辑版本。
 
 截至 2026-09-10，当前活动快照写入 `manifest.bin`，编码为 8 字节格式头
 `CDRGMF01` 加 bincode 2 的 Serde 编码，采用小端序和定长整数。

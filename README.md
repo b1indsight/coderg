@@ -78,6 +78,10 @@ letter-pair weights, with gains and regressions on individual queries. On vLLM,
 its index is 73.03 MiB versus 62.54 MiB for hash-only weights and 68.72 MiB for
 Chromium pairs. See the [default-weight decision](docs/letter-frequency-weights.md#最新-benchmark-与默认方案).
 
+Each lookup block uses a type bitmap and fixed-width inline document IDs
+when they take less space than tagged varints. Existing lookup blocks remain
+readable. See the [size and query measurements](docs/search-and-indexing.md).
+
 New postings use [adaptive bit packing](docs/implemented-optimizations.md#41-排序分块和压缩)
 for blocks of 16 document ID gaps. The reader also accepts 128-gap blocks
 and plain varint segments in the same index. Run `coderg index /path/to/repository` to repack all
