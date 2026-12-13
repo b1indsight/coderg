@@ -198,6 +198,11 @@ includes the detailed comparisons and archived evidence.
 
 ## Benchmark against ripgrep
 
+The [vLLM and Chromium comparison](docs/search-and-indexing.md) shows first
+searches without an index and repeated searches with default refresh enabled.
+It also measures full builds, updates after three file edits, index size
+relative to source text, and peak resident memory.
+
 See the [benchmark index](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/README.md) for current results and the
 status of earlier experiments. Historical measurements refer to their archived binaries.
 

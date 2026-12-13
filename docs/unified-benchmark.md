@@ -2,6 +2,8 @@
 
 当前入口是 `cargo bench`，使用方式、语料配置和测量口径见 [benchmark 指南](../benches/README.md)。
 
+[vLLM 与 Chromium 对比表](search-and-indexing.md)单独测量无索引首查、热查询、全量构建和修改三个文件后的更新成本，并列出索引大小和峰值内存。
+
 - 默认测试 viberwhisper、agentflow、whisper.cpp、vLLM、Chromium，固定语料版本；Chromium 使用模拟提交。
 - 仅测当前 Cargo 构建的默认实现，保留 rg 性能对照和完整输出校验；不扫描线程或内存预算。
 - 覆盖构建、日常查询、工作区变更、分支切换、历史回放和生产 manifest 加载。
