@@ -11,3 +11,4 @@
 - 结果默认写入 `target/benchmarks/`，不提交生成产物。旧脚本、历史结果与实验代码已删除，需要追溯时查看 Git 历史。
 
 配置文件：[完整语料](../benches/full.json)、[快速验证](../benches/smoke.json)、[本机路径示例](../benches/sources.example.json)。
+vLLM 与 Chromium 的当前实测对比表见 [性能对比报告](benchmark-comparison.md)。

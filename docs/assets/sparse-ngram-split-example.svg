@@ -1,0 +1,247 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 1016" width="1140" height="1016" role="img" aria-labelledby="title desc">
+<title id="title">coderg Sparse N-gram 拆分候选词 WeakPtrFactory 示例图</title>
+<desc id="desc">展示 coderg v5 索引逻辑如何基于固定英文字母频率权重将候选词 WeakPtrFactory 拆分为稀疏 N-gram，并通过至少 2 字节重叠覆盖选出 3 个最终查询 key。</desc>
+<defs>
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI", sans-serif; }
+    .mono { font-family: "SF Mono", "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+    .title { font-size: 22px; font-weight: 700; fill: #0f172a; }
+    .subtitle { font-size: 13px; fill: #475569; }
+    .sec-title { font-size: 15px; font-weight: 700; fill: #0f172a; }
+    .sec-note { font-size: 12px; fill: #475569; }
+    .idx-lbl { font-size: 11px; fill: #64748b; text-anchor: middle; }
+    .char-txt { font-size: 20px; font-weight: 700; text-anchor: middle; }
+    .pair-txt { font-size: 12px; font-weight: 700; text-anchor: middle; }
+    .pct-txt { font-size: 10.5px; text-anchor: middle; }
+    .span-txt { font-size: 12.5px; font-weight: 700; }
+    .span-sub { font-size: 11px; }
+    .small { font-size: 11.5px; fill: #334155; }
+    .muted { font-size: 11.5px; fill: #64748b; }
+  </style>
+  <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#475569"/>
+  </marker>
+  <linearGradient id="bg-grad" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0%" stop-color="#ffffff"/>
+    <stop offset="100%" stop-color="#f8fafc"/>
+  </linearGradient>
+</defs>
+<rect x="1" y="1" width="1138" height="1014" rx="16" fill="url(#bg-grad)" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="32" y="42" class="sans title">coderg Sparse N-gram 拆分候选词示例：<tspan class="mono" fill="#1d4ed8">WeakPtrFactory</tspan></text>
+<text x="32" y="65" class="sans subtitle">索引逻辑 v5（src/ngram.rs）：固定英文字母频率权重 → 双峰夹谷稀疏扩展（4–24B）→ 至少 2 字节重叠的最小查询覆盖</text>
+<rect x="786" y="22" width="322" height="44" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.2"/>
+<text x="947" y="41" class="sans" font-size="12" font-weight="700" fill="#1e40af" text-anchor="middle">14 字节候选词 → 21 个索引 gram → 3 个查表 key</text>
+<text x="947" y="57" class="sans" font-size="11" fill="#3b82f6" text-anchor="middle">相较枚举全部 3–14B 子串（78 个）减少 73% 索引键</text>
+<line x1="28" y1="80" x2="1112" y2="80" stroke="#e2e8f0" stroke-width="1"/>
+<line x1="124.0" y1="128" x2="124.0" y2="836" stroke="#f1f5f9" stroke-width="1" stroke-dasharray="3,4"/>
+<line x1="190.0" y1="128" x2="190.0" y2="836" stroke="#f1f5f9" stroke-width="1" stroke-dasharray="3,4"/>
+<line x1="256.0" y1="128" x2="256.0" y2="836" stroke="#f1f5f9" stroke-width="1" stroke-dasharray="3,4"/>
+<line x1="322.0" y1="128" x2="322.0" y2="836" stroke="#f1f5f9" stroke-width="1" stroke-dasharray="3,4"/>
+<line x1="388.0" y1="128" x2="388.0" y2="836" stroke="#f1f5f9" stroke-width="1" stroke-dasharray="3,4"/>
+<line x1="454.0" y1="128" x2="454.0" y2="836" stroke="#f1f5f9" stroke-width="1" stroke-dasharray="3,4"/>
+<line x1="520.0" y1="128" x2="520.0" y2="836" stroke="#f1f5f9" stroke-width="1" stroke-dasharray="3,4"/>
+<line x1="586.0" y1="128" x2="586.0" y2="836" stroke="#f1f5f9" stroke-width="1" stroke-dasharray="3,4"/>
+<line x1="652.0" y1="128" x2="652.0" y2="836" stroke="#f1f5f9" stroke-width="1" stroke-dasharray="3,4"/>
+<line x1="718.0" y1="128" x2="718.0" y2="836" stroke="#f1f5f9" stroke-width="1" stroke-dasharray="3,4"/>
+<line x1="784.0" y1="128" x2="784.0" y2="836" stroke="#f1f5f9" stroke-width="1" stroke-dasharray="3,4"/>
+<line x1="850.0" y1="128" x2="850.0" y2="836" stroke="#f1f5f9" stroke-width="1" stroke-dasharray="3,4"/>
+<line x1="916.0" y1="128" x2="916.0" y2="836" stroke="#f1f5f9" stroke-width="1" stroke-dasharray="3,4"/>
+<line x1="982.0" y1="128" x2="982.0" y2="836" stroke="#f1f5f9" stroke-width="1" stroke-dasharray="3,4"/>
+<line x1="1048.0" y1="128" x2="1048.0" y2="836" stroke="#f1f5f9" stroke-width="1" stroke-dasharray="3,4"/>
+<rect x="24" y="92" width="1092" height="296" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+<circle cx="48" cy="116" r="12" fill="#2563eb"/>
+<text x="48" y="120.5" class="sans" font-size="13" font-weight="700" fill="#ffffff" text-anchor="middle">1</text>
+<text x="68" y="121" class="sans sec-title">输入字节序列与相邻字节对权重（双峰决定边界）</text>
+<text x="1096" y="120" class="sans sec-note" text-anchor="end">rarity = 12702² − freq(L)·freq(R)，字母越罕见权重越高</text>
+<text x="112" y="150" class="sans muted" text-anchor="end">字节下标</text>
+<text x="112" y="182" class="sans small" font-weight="600" text-anchor="end">候选词</text>
+<text x="157.0" y="150" class="mono idx-lbl">0</text>
+<rect x="128.0" y="158" width="58" height="38" rx="7" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.3"/>
+<text x="157.0" y="184" class="mono char-txt" fill="#1e3a8a">W</text>
+<text x="223.0" y="150" class="mono idx-lbl">1</text>
+<rect x="194.0" y="158" width="58" height="38" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.3"/>
+<text x="223.0" y="184" class="mono char-txt" fill="#475569">e</text>
+<text x="289.0" y="150" class="mono idx-lbl">2</text>
+<rect x="260.0" y="158" width="58" height="38" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.3"/>
+<text x="289.0" y="184" class="mono char-txt" fill="#475569">a</text>
+<text x="355.0" y="150" class="mono idx-lbl">3</text>
+<rect x="326.0" y="158" width="58" height="38" rx="7" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.3"/>
+<text x="355.0" y="184" class="mono char-txt" fill="#1e3a8a">k</text>
+<text x="421.0" y="150" class="mono idx-lbl">4</text>
+<rect x="392.0" y="158" width="58" height="38" rx="7" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.3"/>
+<text x="421.0" y="184" class="mono char-txt" fill="#1e3a8a">P</text>
+<text x="487.0" y="150" class="mono idx-lbl">5</text>
+<rect x="458.0" y="158" width="58" height="38" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.3"/>
+<text x="487.0" y="184" class="mono char-txt" fill="#0f172a">t</text>
+<text x="553.0" y="150" class="mono idx-lbl">6</text>
+<rect x="524.0" y="158" width="58" height="38" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.3"/>
+<text x="553.0" y="184" class="mono char-txt" fill="#0f172a">r</text>
+<text x="619.0" y="150" class="mono idx-lbl">7</text>
+<rect x="590.0" y="158" width="58" height="38" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.3"/>
+<text x="619.0" y="184" class="mono char-txt" fill="#0f172a">F</text>
+<text x="685.0" y="150" class="mono idx-lbl">8</text>
+<rect x="656.0" y="158" width="58" height="38" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.3"/>
+<text x="685.0" y="184" class="mono char-txt" fill="#0f172a">a</text>
+<text x="751.0" y="150" class="mono idx-lbl">9</text>
+<rect x="722.0" y="158" width="58" height="38" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.3"/>
+<text x="751.0" y="184" class="mono char-txt" fill="#0f172a">c</text>
+<text x="817.0" y="150" class="mono idx-lbl">10</text>
+<rect x="788.0" y="158" width="58" height="38" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.3"/>
+<text x="817.0" y="184" class="mono char-txt" fill="#475569">t</text>
+<text x="883.0" y="150" class="mono idx-lbl">11</text>
+<rect x="854.0" y="158" width="58" height="38" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.3"/>
+<text x="883.0" y="184" class="mono char-txt" fill="#475569">o</text>
+<text x="949.0" y="150" class="mono idx-lbl">12</text>
+<rect x="920.0" y="158" width="58" height="38" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.3"/>
+<text x="949.0" y="184" class="mono char-txt" fill="#0f172a">r</text>
+<text x="1015.0" y="150" class="mono idx-lbl">13</text>
+<rect x="986.0" y="158" width="58" height="38" rx="7" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.3"/>
+<text x="1015.0" y="184" class="mono char-txt" fill="#1e3a8a">y</text>
+<text x="42" y="276" class="sans small" font-weight="600">字节对</text>
+<text x="42" y="292" class="sans small" font-weight="600">稀有度</text>
+<text x="114" y="235.5" class="mono muted" font-size="10" text-anchor="end">100%</text>
+<text x="114" y="287.5" class="mono muted" font-size="10" text-anchor="end">50%</text>
+<text x="114" y="339.5" class="mono muted" font-size="10" text-anchor="end">0%</text>
+<line x1="124" y1="232.0" x2="1048" y2="232.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="124" y1="258.0" x2="1048" y2="258.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="124" y1="284.0" x2="1048" y2="284.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="124" y1="336.0" x2="1048" y2="336.0" stroke="#cbd5e1" stroke-width="1"/>
+<rect x="174.0" y="251.3" width="32" height="84.7" rx="4" fill="#0d9488" fill-opacity="0.86" stroke="#0f766e" stroke-width="1"/>
+<text x="190.0" y="241.8" class="mono pct-txt" fill="#115e59" font-weight="700">81.4%</text>
+<text x="190.0" y="352" class="mono pair-txt" fill="#115e59">We</text>
+<rect x="240.0" y="298.9" width="32" height="37.1" rx="4" fill="#cbd5e1" fill-opacity="0.86" stroke="#94a3b8" stroke-width="1"/>
+<text x="256.0" y="292.9" class="mono pct-txt" fill="#475569" font-weight="500">35.7%</text>
+<text x="256.0" y="352" class="mono pair-txt" fill="#475569">ea</text>
+<rect x="306.0" y="236.1" width="32" height="99.9" rx="4" fill="#0d9488" fill-opacity="0.86" stroke="#0f766e" stroke-width="1"/>
+<text x="322.0" y="226.6" class="mono pct-txt" fill="#115e59" font-weight="700">96.1%</text>
+<text x="322.0" y="352" class="mono pair-txt" fill="#115e59">ak</text>
+<rect x="372.0" y="233.0" width="32" height="103.0" rx="4" fill="#4f46e5" fill-opacity="0.86" stroke="#3730a3" stroke-width="1"/>
+<text x="388.0" y="223.5" class="mono pct-txt" fill="#312e81" font-weight="700">99.1%</text>
+<text x="388.0" y="352" class="mono pair-txt" fill="#312e81">kP</text>
+<rect x="438.0" y="243.3" width="32" height="92.7" rx="4" fill="#cbd5e1" fill-opacity="0.86" stroke="#94a3b8" stroke-width="1"/>
+<text x="454.0" y="237.3" class="mono pct-txt" fill="#475569" font-weight="500">89.2%</text>
+<text x="454.0" y="352" class="mono pair-txt" fill="#475569">Pt</text>
+<rect x="504.0" y="266.9" width="32" height="69.1" rx="4" fill="#cbd5e1" fill-opacity="0.86" stroke="#94a3b8" stroke-width="1"/>
+<text x="520.0" y="260.9" class="mono pct-txt" fill="#475569" font-weight="500">66.4%</text>
+<text x="520.0" y="352" class="mono pair-txt" fill="#475569">tr</text>
+<rect x="570.0" y="240.6" width="32" height="95.4" rx="4" fill="#f59e0b" fill-opacity="0.86" stroke="#b45309" stroke-width="1"/>
+<text x="586.0" y="231.1" class="mono pct-txt" fill="#92400e" font-weight="700">91.7%</text>
+<text x="586.0" y="352" class="mono pair-txt" fill="#92400e">rF</text>
+<rect x="636.0" y="243.7" width="32" height="92.3" rx="4" fill="#cbd5e1" fill-opacity="0.86" stroke="#94a3b8" stroke-width="1"/>
+<text x="652.0" y="237.7" class="mono pct-txt" fill="#475569" font-weight="500">88.7%</text>
+<text x="652.0" y="352" class="mono pair-txt" fill="#475569">Fa</text>
+<rect x="702.0" y="246.6" width="32" height="89.4" rx="4" fill="#cbd5e1" fill-opacity="0.86" stroke="#94a3b8" stroke-width="1"/>
+<text x="718.0" y="240.6" class="mono pct-txt" fill="#475569" font-weight="500">85.9%</text>
+<text x="718.0" y="352" class="mono pair-txt" fill="#475569">ac</text>
+<rect x="768.0" y="248.2" width="32" height="87.8" rx="4" fill="#cbd5e1" fill-opacity="0.86" stroke="#94a3b8" stroke-width="1"/>
+<text x="784.0" y="242.2" class="mono pct-txt" fill="#475569" font-weight="500">84.4%</text>
+<text x="784.0" y="352" class="mono pair-txt" fill="#475569">ct</text>
+<rect x="834.0" y="275.8" width="32" height="60.2" rx="4" fill="#cbd5e1" fill-opacity="0.86" stroke="#94a3b8" stroke-width="1"/>
+<text x="850.0" y="269.8" class="mono pct-txt" fill="#475569" font-weight="500">57.9%</text>
+<text x="850.0" y="352" class="mono pair-txt" fill="#475569">to</text>
+<rect x="900.0" y="261.0" width="32" height="75.0" rx="4" fill="#cbd5e1" fill-opacity="0.86" stroke="#94a3b8" stroke-width="1"/>
+<text x="916.0" y="255.0" class="mono pct-txt" fill="#475569" font-weight="500">72.1%</text>
+<text x="916.0" y="352" class="mono pair-txt" fill="#475569">or</text>
+<rect x="966.0" y="239.6" width="32" height="96.4" rx="4" fill="#4f46e5" fill-opacity="0.86" stroke="#3730a3" stroke-width="1"/>
+<text x="982.0" y="230.1" class="mono pct-txt" fill="#312e81" font-weight="700">92.7%</text>
+<text x="982.0" y="352" class="mono pair-txt" fill="#312e81">ry</text>
+<polyline points="190.0,251.3 256.0,298.9 322.0,236.1 388.0,233.0 454.0,243.3 520.0,266.9 586.0,240.6 652.0,243.7 718.0,246.6 784.0,248.2 850.0,275.8 916.0,261.0 982.0,239.6" fill="none" stroke="#1e293b" stroke-opacity="0.35" stroke-width="1.6"/>
+<circle cx="190.0" cy="251.3" r="3.5" fill="#ffffff" stroke="#0f766e" stroke-width="2"/>
+<circle cx="322.0" cy="236.1" r="3.5" fill="#ffffff" stroke="#0f766e" stroke-width="2"/>
+<circle cx="388.0" cy="233.0" r="3.5" fill="#ffffff" stroke="#312e81" stroke-width="2"/>
+<circle cx="586.0" cy="240.6" r="3.5" fill="#ffffff" stroke="#b45309" stroke-width="2"/>
+<circle cx="982.0" cy="239.6" r="3.5" fill="#ffffff" stroke="#312e81" stroke-width="2"/>
+<rect x="124" y="363" width="11" height="11" rx="2.5" fill="#4f46e5"/>
+<text x="140" y="372" class="sans" font-size="11.5" fill="#334155">最长锚点双峰（kP 99.1% / ry 92.7%）</text>
+<rect x="356" y="363" width="11" height="11" rx="2.5" fill="#0d9488"/>
+<text x="372" y="372" class="sans" font-size="11.5" fill="#334155">头部稀疏段双峰（We 81.4% / ak 96.1%）</text>
+<rect x="600" y="363" width="11" height="11" rx="2.5" fill="#f59e0b"/>
+<text x="616" y="372" class="sans" font-size="11.5" fill="#334155">次级中间峰（rF 91.7%，可形成子段但会被更高双峰越过）</text>
+<rect x="936" y="363" width="11" height="11" rx="2.5" fill="#94a3b8"/>
+<text x="952" y="372" class="sans" font-size="11.5" fill="#334155">普通/谷底字节对</text>
+<rect x="24" y="400" width="1092" height="252" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+<circle cx="48" cy="424" r="12" fill="#2563eb"/>
+<text x="48" y="428.5" class="sans" font-size="13" font-weight="700" fill="#ffffff" text-anchor="middle">2</text>
+<text x="68" y="429" class="sans sec-title">稀疏 N-gram 拆分产出（建索引与查表使用同一规则）</text>
+<text x="1096" y="428" class="sans sec-note" text-anchor="end">扩展条件：weight(左端对) &gt; max(内部对) 且 weight(右端对) &gt; max(内部对)</text>
+<text x="112" y="462" class="sans small" font-weight="600" text-anchor="end">长稀疏</text>
+<text x="112" y="477" class="sans small" font-weight="600" text-anchor="end">gram</text>
+<text x="112" y="494" class="sans muted" text-anchor="end">（共 9 个）</text>
+<rect x="326.0" y="446" width="718.0" height="23" rx="5" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.8"/>
+<text x="336.0" y="461.5" class="mono span-txt" fill="#1e1b4b">kPtrFactory</text>
+<text x="442.0" y="461" class="sans span-sub" fill="#3730a3">11B · 左峰 kP(99.1%) 与右峰 ry(92.7%) 均高于内部最大峰 rF(91.7%)</text>
+<rect x="128.0" y="475" width="256.0" height="23" rx="5" fill="#ccfbf1" stroke="#0d9488" stroke-width="1.8"/>
+<text x="138.0" y="490.5" class="mono span-txt" fill="#134e4a">Weak</text>
+<text x="188.0" y="490" class="sans span-sub" fill="#0f766e">4B · We &gt; ea &lt; ak</text>
+<rect x="524.0" y="475" width="520.0" height="23" rx="5" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.1"/>
+<text x="534.0" y="490.5" class="mono span-txt" fill="#334155">rFactory</text>
+<text x="616.0" y="490" class="sans span-sub" fill="#64748b">8B · rF(91.7%) … ry(92.7%)</text>
+<rect x="326.0" y="504" width="322.0" height="23" rx="5" fill="#fef3c7" stroke="#d97706" stroke-width="1.3"/>
+<text x="336.0" y="519.5" class="mono span-txt" fill="#78350f">kPtrF</text>
+<text x="394.0" y="519" class="sans span-sub" fill="#92400e">5B · kP … rF</text>
+<rect x="656.0" y="504" width="388.0" height="23" rx="5" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.1"/>
+<text x="666.0" y="519.5" class="mono span-txt" fill="#334155">actory</text>
+<text x="732.0" y="519" class="sans span-sub" fill="#64748b">6B · ac … ry</text>
+<rect x="392.0" y="533" width="256.0" height="23" rx="5" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.1"/>
+<text x="402.0" y="548.5" class="mono span-txt" fill="#334155">PtrF</text>
+<text x="452.0" y="548" class="sans span-sub" fill="#64748b">4B · Pt … rF</text>
+<rect x="722.0" y="533" width="322.0" height="23" rx="5" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.1"/>
+<text x="732.0" y="548.5" class="mono span-txt" fill="#334155">ctory</text>
+<text x="790.0" y="548" class="sans span-sub" fill="#64748b">5B · ct … ry</text>
+<rect x="590.0" y="562" width="454.0" height="23" rx="5" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.1"/>
+<text x="600.0" y="577.5" class="mono span-txt" fill="#334155">Factory</text>
+<text x="674.0" y="577" class="sans span-sub" fill="#64748b">7B · Fa … ry</text>
+<rect x="722.0" y="591" width="256.0" height="23" rx="5" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.1"/>
+<text x="732.0" y="606.5" class="mono span-txt" fill="#334155">ctor</text>
+<text x="782.0" y="606" class="sans span-sub" fill="#64748b">4B · ct &gt; to &lt; or</text>
+<rect x="128.0" y="590" width="578.0" height="25" rx="5" fill="#f8fafc" stroke="#cbd5e1" stroke-dasharray="4,3"/>
+<text x="138.0" y="606" class="sans" font-size="10.8" fill="#334155"><tspan font-weight="700" fill="#0f172a">+ 全部 12 个 3B trigram：</tspan><tspan class="mono" font-size="10.5" fill="#475569">Wea, eak, akP, kPt, Ptr, trF, rFa, Fac, act, cto, tor, ory</tspan></text>
+<text x="124" y="640" class="sans muted">因扩展判定仅依赖子串内部字节对，候选词拆分出的每个 gram 必然存在于包含该词的文档索引中（上下文无关，不漏报）。</text>
+<rect x="24" y="664" width="1092" height="194" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+<circle cx="48" cy="688" r="12" fill="#0d9488"/>
+<text x="48" y="692.5" class="sans" font-size="13" font-weight="700" fill="#ffffff" text-anchor="middle">3</text>
+<text x="68" y="693" class="sans sec-title">查询多片段覆盖（covering_hashes）：仅选 3 个 key 覆盖全部 12 个 trigram 位置</text>
+<text x="1096" y="692" class="sans sec-note" text-anchor="end">按 (长度, 起点) 降序排列，最长锚点优先查表</text>
+<rect x="260.0" y="706" width="124.0" height="110" rx="4" fill="#fef3c7" fill-opacity="0.58"/>
+<rect x="326.0" y="706" width="124.0" height="110" rx="4" fill="#dbeafe" fill-opacity="0.48"/>
+<text x="112" y="728" class="sans small" font-weight="700" fill="#312e81" text-anchor="end">Key #1 锚点</text>
+<text x="112" y="764" class="sans small" font-weight="700" fill="#0f766e" text-anchor="end">Key #2 头部</text>
+<text x="112" y="800" class="sans small" font-weight="700" fill="#b45309" text-anchor="end">Key #3 桥接</text>
+<rect x="326.0" y="710" width="718.0" height="28" rx="6" fill="#4f46e5" stroke="#312e81" stroke-width="1.4"/>
+<text x="338.0" y="728.5" class="mono span-txt" fill="#ffffff">kPtrFactory</text>
+<text x="438.0" y="728" class="mono span-sub" fill="#e0e7ff">0x6b0312d4</text>
+<text x="542.0" y="728" class="sans span-sub" fill="#eef2ff">11B · 全局最长锚点（优先查表，大幅裁剪候选）</text>
+<rect x="128.0" y="746" width="256.0" height="28" rx="6" fill="#0d9488" stroke="#0f766e" stroke-width="1.4"/>
+<text x="140.0" y="764.5" class="mono span-txt" fill="#ffffff">Weak</text>
+<text x="188.0" y="764" class="mono span-sub" fill="#ccfbf1">0x12112e82</text>
+<text x="396.0" y="764" class="sans span-sub" fill="#0f766e">4B · 覆盖头部 [0..4]；与 Key #1 仅重叠 1 字节 &apos;k&apos;</text>
+<rect x="260.0" y="782" width="190.0" height="28" rx="6" fill="#d97706" stroke="#b45309" stroke-width="1.4"/>
+<text x="272.0" y="800.5" class="mono span-txt" fill="#ffffff">akP</text>
+<text x="310.0" y="800" class="mono span-sub" fill="#fef3c7">0x10f9c7c6</text>
+<text x="462.0" y="800" class="sans span-sub" fill="#92400e">3B · 补齐接缝：左侧与 Weak 重叠 2B (&quot;ak&quot;)，右侧与 kPtrFactory 重叠 2B (&quot;kP&quot;)</text>
+<line x1="296.0" y1="816" x2="296.0" y2="825" stroke="#d97706" stroke-width="1.2"/>
+<rect x="246.0" y="825" width="100" height="20" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="0.9"/>
+<text x="296.0" y="838.5" class="sans" font-size="10.8" font-weight="700" fill="#92400e" text-anchor="middle">2B 重叠 &quot;ak&quot;</text>
+<line x1="420.0" y1="816" x2="420.0" y2="825" stroke="#2563eb" stroke-width="1.2"/>
+<rect x="370.0" y="825" width="100" height="20" rx="4" fill="#dbeafe" stroke="#60a5fa" stroke-width="0.9"/>
+<text x="420.0" y="838.5" class="sans" font-size="10.8" font-weight="700" fill="#1e40af" text-anchor="middle">2B 重叠 &quot;kP&quot;</text>
+<text x="1096" y="839" class="sans muted" text-anchor="end">覆盖范围：[0..4) ∪ [2..5) ∪ [3..14) = 完整 14 字节且覆盖全部 trigram 接缝</text>
+<rect x="24" y="870" width="1092" height="124" rx="12" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.2"/>
+<circle cx="48" cy="894" r="12" fill="#0f172a"/>
+<text x="48" y="898.5" class="sans" font-size="13" font-weight="700" fill="#ffffff" text-anchor="middle">4</text>
+<text x="68" y="899" class="sans sec-title">倒排求交与原文精确验证</text>
+<rect x="40" y="912" width="336" height="68" rx="8" fill="#eef2ff" stroke="#6366f1" stroke-width="1.2"/>
+<text x="52" y="932" class="sans" font-size="12" font-weight="700" fill="#1e1b4b">1. 按覆盖键顺序查询倒排表</text>
+<text x="52" y="952" class="mono" font-size="10.3" fill="#334155">0x6b0312d4 ("kPtrFactory") → 0x12112e82 ("Weak")</text>
+<text x="52" y="969" class="mono" font-size="10.3" fill="#475569">→ 0x10f9c7c6 ("akP")   [最长锚点优先]</text>
+<rect x="408" y="912" width="324" height="68" rx="8" fill="#f0fdfa" stroke="#14b8a6" stroke-width="1.2"/>
+<text x="420" y="932" class="sans" font-size="12" font-weight="700" fill="#134e4a">2. 文档 ID 列表求交裁剪候选</text>
+<text x="420" y="952" class="mono" font-size="10.3" fill="#334155">postings("kPtrFactory") ∩ postings("Weak")</text>
+<text x="420" y="969" class="mono" font-size="10.3" fill="#475569">∩ postings("akP")   → 极小候选文件集</text>
+<rect x="764" y="912" width="336" height="68" rx="8" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+<text x="776" y="932" class="sans" font-size="12" font-weight="700" fill="#0f172a">3. 仅回读候选文件执行精确匹配</text>
+<text x="776" y="952" class="sans" font-size="11.2" fill="#334155">对候选原文运行完整字面量 / 正则引擎</text>
+<text x="776" y="969" class="sans" font-size="11.2" fill="#475569">实测 Chromium 46.1 万文件中精确命中 8,813 文件，零误报</text>
+<line x1="378" y1="946" x2="404" y2="946" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+<line x1="734" y1="946" x2="760" y2="946" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+</svg>

@@ -1,6 +1,6 @@
 # 查询字面量的多片段覆盖
 
-本文汇总当前行为与验证入口。设计动机、完整执行流程、装饰器与大小写示例见[查询覆盖与分支执行优化设计](query-covering-optimization.md)。
+本文汇总当前行为与验证入口。设计动机、完整执行流程、装饰器与大小写示例见[查询覆盖与分支执行优化设计](query-covering-optimization.md)，单个候选词的稀疏拆分与 2 字节重叠覆盖图解见[Sparse N-gram 拆分示例（WeakPtrFactory）](sparse-ngram-example.md)。
 
 2026-09-08 实现；最初覆盖实验的对照基线为 `7438754`。随后尝试了[固定字面量优先提取](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/fixed-literal-extraction-2026-09-08.md)和[统一限制组合数量](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/small-variant-extraction-2026-09-08.md)。当前改为保留分支内部覆盖，并按已知候选停止无效查表，见[本轮实验](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/branch-covering-2026-09-08.md)。字节对权重、gram 生成规则、索引格式版本 4 和刷新路径保持不变。
 
