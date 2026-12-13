@@ -79,8 +79,8 @@ its index is 73.03 MiB versus 62.54 MiB for hash-only weights and 68.72 MiB for
 Chromium pairs. See the [default-weight decision](docs/letter-frequency-weights.md#最新-benchmark-与默认方案).
 
 New postings use [adaptive bit packing](docs/implemented-optimizations.md#41-排序分块和压缩)
-for blocks of 128 document ID gaps. The reader accepts both old and new
-segments in one index. Run `coderg index /path/to/repository` to repack all
+for blocks of 16 document ID gaps. The reader also accepts 128-gap blocks
+and plain varint segments in the same index. Run `coderg index /path/to/repository` to repack all
 existing data. Older binaries cannot read newly written postings.
 
 The index stores immutable lookup/postings pairs under `segments/`. Every

@@ -15,7 +15,7 @@ mod posting;
 
 const LOOKUP_MAGIC: &[u8; 8] = b"CODERGL4";
 const LEGACY_POSTINGS_MAGIC: &[u8; 8] = b"CODERGP4";
-const POSTINGS_MAGIC: &[u8; 8] = b"CODERGP5";
+const POSTINGS_MAGIC: &[u8; 8] = b"CODERGP6";
 const HEADER_SIZE: usize = 32;
 const BLOCK_SIZE: usize = 128;
 const BLOCK_ENTRY_SIZE: usize = 16;
@@ -32,6 +32,7 @@ pub struct Segment {
     pub meta: SegmentMeta,
     lookup: Mmap,
     postings: Mmap,
+    posting_block_len: u8,
 }
 
 // Keep the old slice encoder to exercise legacy segments.
@@ -492,17 +493,18 @@ pub fn load(index_dir: &Path, meta: &SegmentMeta) -> Result<Segment> {
     let lookup = unsafe { Mmap::map(&lookup_file)? };
     // SAFETY: published segment files are immutable.
     let postings = unsafe { Mmap::map(&postings_file)? };
-    validate(&lookup, &postings)?;
+    let posting_block_len = validate(&lookup, &postings)?;
     Ok(Segment {
         meta: meta.clone(),
         lookup,
         postings,
+        posting_block_len,
     })
 }
 
 impl Segment {
     fn decoder<'a>(&self, bytes: &'a [u8]) -> posting::Decoder<'a> {
-        posting::Decoder::new(bytes, &self.postings[..8] == POSTINGS_MAGIC)
+        posting::Decoder::new(bytes, self.posting_block_len)
     }
 
     /// Walk sorted records without materializing even a single posting list.
@@ -705,13 +707,20 @@ impl Iterator for Records<'_> {
     }
 }
 
-fn validate(lookup: &[u8], postings: &[u8]) -> Result<()> {
+// Return the number of gaps per packed block. Zero denotes plain varints.
+fn validate(lookup: &[u8], postings: &[u8]) -> Result<u8> {
     if lookup.len() < HEADER_SIZE || &lookup[..8] != LOOKUP_MAGIC {
         bail!("invalid lookup segment; rebuild the index");
     }
-    if !postings.starts_with(POSTINGS_MAGIC) && !postings.starts_with(LEGACY_POSTINGS_MAGIC) {
+    let block_len = if postings.starts_with(POSTINGS_MAGIC) {
+        posting::COUNT as u8
+    } else if postings.starts_with(b"CODERGP5") {
+        128
+    } else if postings.starts_with(LEGACY_POSTINGS_MAGIC) {
+        0
+    } else {
         bail!("invalid postings segment; rebuild the index");
-    }
+    };
     let key_count = read_u64(&lookup[8..16]) as usize;
     let block_count = read_u64(&lookup[16..24]) as usize;
     if read_u64(&lookup[24..32]) as usize != BLOCK_SIZE
@@ -739,7 +748,7 @@ fn validate(lookup: &[u8], postings: &[u8]) -> Result<()> {
     } else if lookup.len() != HEADER_SIZE {
         bail!("invalid empty lookup segment; rebuild the index");
     }
-    Ok(())
+    Ok(block_len)
 }
 
 fn block_descriptor(lookup: &[u8], index: usize) -> BlockDescriptor {
@@ -827,6 +836,24 @@ fn read_varint(bytes: &mut &[u8]) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_128_gap_blocks_in_queries_and_compaction() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        // A four-byte external list: ID 3, a run of 128 unit gaps, then gap 2.
+        let meta = write_legacy(directory.path(), 1, vec![(7, 3), (7, 4), (7, 5), (7, 6)])?;
+        let mut bytes = b"CODERGP5".to_vec();
+        bytes.extend_from_slice(&[3, 0, 0, 2]);
+        fs::write(directory.path().join(&meta.postings), bytes)?;
+        let segment = load(directory.path(), &meta)?;
+        let ids: Vec<_> = (3..=131).chain([133]).collect();
+        assert_eq!(segment.postings(7)?, ids);
+        assert_eq!(
+            segment.records().collect::<Result<Vec<_>>>()?,
+            ids.into_iter().map(|id| (7, id)).collect::<Vec<_>>()
+        );
+        Ok(())
+    }
 
     #[test]
     fn streaming_encoders_match_and_read_legacy_postings() {
@@ -939,7 +966,7 @@ mod tests {
             );
             previous = id;
         }
-        let mut decoder = posting::Decoder::new(&bytes, false);
+        let mut decoder = posting::Decoder::new(&bytes, 0);
         for id in ids {
             assert_eq!(decoder.next_id().unwrap(), Some(id));
         }

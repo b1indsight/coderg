@@ -1,10 +1,10 @@
 //! External postings start with an absolute ID. Positive deltas leave the
-//! single byte 0 available as an escape for a packed block in CODERGP5.
+//! single byte 0 available as an escape for a packed block in CODERGP5 and CODERGP6.
 use super::{read_varint, write_varint};
 use anyhow::{Context, Result, bail};
 use std::io::Write;
 
-const COUNT: usize = 128;
+pub(super) const COUNT: usize = 16;
 const BUFFER_BYTES: usize = 64 * 1024;
 
 pub(super) struct Encoder {
@@ -98,7 +98,7 @@ fn pack(deltas: &[u32], output: &mut Vec<u8>) -> bool {
 #[derive(Default)]
 pub(super) struct Decoder<'a> {
     bytes: &'a [u8],
-    packed: bool,
+    block_len: u8,
     previous: Option<u32>,
     remaining: u8,
     width: u8,
@@ -107,10 +107,10 @@ pub(super) struct Decoder<'a> {
 }
 
 impl<'a> Decoder<'a> {
-    pub(super) fn new(bytes: &'a [u8], packed: bool) -> Self {
+    pub(super) fn new(bytes: &'a [u8], block_len: u8) -> Self {
         Self {
             bytes,
-            packed,
+            block_len,
             ..Self::default()
         }
     }
@@ -120,7 +120,7 @@ impl<'a> Decoder<'a> {
             let Some(&byte) = self.bytes.first() else {
                 return Ok(None);
             };
-            if byte != 0 || self.previous.is_none() || !self.packed {
+            if byte != 0 || self.previous.is_none() || self.block_len == 0 {
                 let value = u32::try_from(read_varint(&mut self.bytes)?)
                     .context("invalid posting delta")?;
                 return self.advance(value);
@@ -128,12 +128,12 @@ impl<'a> Decoder<'a> {
             let [_, width, rest @ ..] = self.bytes else {
                 bail!("truncated packed posting header");
             };
-            if *width > 31 || rest.len() < COUNT * usize::from(*width) / 8 {
+            if *width > 31 || rest.len() < usize::from(self.block_len) * usize::from(*width) / 8 {
                 bail!("invalid packed posting block");
             }
             self.bytes = rest;
             self.width = *width;
-            self.remaining = COUNT as u8;
+            self.remaining = self.block_len;
         }
         // Each block consumes a whole number of bytes, including width 0.
         while self.available < self.width {
@@ -177,7 +177,7 @@ mod tests {
             .write_list(&mut bytes, (7, 0), &mut next, &mut records)
             .unwrap();
         assert_eq!(len, bytes.len() as u64);
-        let mut decoder = Decoder::new(&bytes, true);
+        let mut decoder = Decoder::new(&bytes, COUNT as u8);
         for id in ids {
             assert_eq!(decoder.next_id().unwrap(), Some(id));
         }
@@ -219,6 +219,12 @@ mod tests {
     }
 
     #[test]
+    fn keep_varints_when_header_cancels_savings() {
+        let bytes = round_trip(&[127; 16]);
+        assert_eq!(&bytes[1..], &[127; 16]);
+    }
+
+    #[test]
     fn invalid_blocks_and_overflow_are_errors() {
         for bytes in [
             &[0, 0][..],
@@ -226,11 +232,11 @@ mod tests {
             &[0, 0, 1, 1],
             &[255, 255, 255, 255, 15, 0, 0],
         ] {
-            let mut decoder = Decoder::new(bytes, true);
+            let mut decoder = Decoder::new(bytes, COUNT as u8);
             decoder.next_id().unwrap();
             assert!(decoder.next_id().is_err());
         }
-        let mut legacy = Decoder::new(&[0, 0, 0], false);
+        let mut legacy = Decoder::new(&[0, 0, 0], 0);
         assert_eq!(legacy.next_id().unwrap(), Some(0));
         assert!(legacy.next_id().is_err());
     }
