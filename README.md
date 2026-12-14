@@ -90,7 +90,12 @@ existing data. Older binaries cannot read newly written postings.
 The index stores immutable lookup/postings pairs under `segments/`. Every
 document points to the segment containing its current version, so postings
 from older versions are ignored. A normal edit creates one batched delta;
-creating a Git commit for already-indexed content only updates the manifest.
+committing already-indexed content can reuse those segments by reference.
+
+Repositories with a committed HEAD maintain a [commit baseline and worktree
+overlay](docs/commit-snapshots.md) separately. The following automatic refresh
+rules apply to non-Git directories and repositories without a commit.
+
 When the base (B) is smaller than **32 MiB**, updates follow the original
 append-only strategy: index changed files into a new delta segment and query
 all referenced segments, ignoring obsolete document versions. When accumulated
@@ -105,10 +110,8 @@ may need rebuilding. If a rebuild grows B to 32 MiB, the new base and manifest
 are synchronized before publication.
 
 At **32 MiB or above**, the first segment is the stable base (B); all later
-segments form the middle incremental generation (M). Normal edits and Git rollbacks update M from
-the complete current file snapshot. Git identity is read through libgit2;
-refresh no longer switches cached tree manifests or rebuilds because of a
-segment-count/changed-file threshold.
+segments form the middle incremental generation (M). Refresh compares the
+current file snapshot with the previous one and appends changes to M.
 
 Dead middle-segment references are pruned. Above eight live M segments, a
 refresh can merge up to four similarly sized inputs totaling at most 32 MiB.
@@ -126,9 +129,10 @@ coderg compact /path/to/repository
 ```
 
 Writers serialize through an OS file lock and atomically replace the manifest.
-Unchanged searches read immutable snapshots without that lock. Old segment
-files remain on disk pending garbage collection. See the [final maintenance
-design](docs/generational-index-refresh.md) for rollback examples, merge budgets,
+Unchanged searches read immutable snapshots without that lock. Removing a
+segment from the active manifest can leave its files on disk, for example
+when a cached Git tree still references them. See the [maintenance
+design](docs/generational-index-refresh.md) for worked examples, merge budgets,
 publication semantics, and limitations. The query algorithm still reads only
 relevant postings from each segment and filters obsolete document versions;
 physical compaction rewrites all participating index records.
