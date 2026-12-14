@@ -34,6 +34,20 @@ python3 -m venv .venv
   --force-device-scale-factor=2 --screenshot="$PWD/flow.png" "file://$PWD/flow.html"
 ```
 
+## Sparse N-gram 选键示例：从 `gather` 到两个查询键
+
+![gather 的五个字节对权重从左到右排为 5、3、4、1、2。gath 和 ther 两端都比内部重，athe 不满足。](sparse.png)
+
+**图注**　建索引时，`gat`、`ath`、`the`、`her` 四个三元组全部保留。对 4–24 字节的片段，首个和末个字节对的权重都必须严格大于所有内部字节对的权重。图中 1–5 是这五个字节对按 [v7 权重](../letter-frequency-weights.md)从低到高的排名。
+
+以 `gath` 为例，两端的 `ga`（5）和 `th`（4）都比内部的 `at`（3）重。`athe` 的内部字节对 `th` 反而最重，所以舍弃。更长的 `gathe`、`ather` 和 `gather` 都包含内部的 `th`，且至少一端比它轻。因此在四个三元组之外，只有 `gath` 和 `ther` 进入索引。
+
+固定字符串查询 `gather` 时，[查询规划](../../src/ngram.rs)优先选取最长片段，再补齐未覆盖的三元组位置。这里两个片段在 `th` 处重叠，覆盖了四个三元组位置，只需用图中的两个 32 位哈希键查倒排表。
+
+[浏览器预览](sparse.html) · [可编辑 SVG](sparse.svg) · [双倍分辨率 PNG](sparse.png)
+
+导出时沿用上方 Chrome 命令，将 `flow.html` 和 `flow.png` 换成 `sparse.html` 和 `sparse.png`，窗口尺寸改为 `--window-size=840,480`。
+
 ## 倒排索引示例：查找 `gather`
 
 ![gath 对应文件 1、3、4，ther 对应文件 1、2、3。两组 ID 的交集是 1 和 3，只有文件 1 包含 gather。](inverted.png)
