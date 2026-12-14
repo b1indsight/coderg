@@ -6,6 +6,9 @@ description = "Fast indexed regular-expression search for source trees"
 license = "MIT"
 autobenches = false
 
+[features]
+small-index = []
+
 [dependencies]
 anyhow = "1.0"
 bincode = { version = "2.0.1", default-features = false, features = ["std", "serde"] }

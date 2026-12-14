@@ -19,8 +19,8 @@ It follows the design described in Cursor's
 
 Sparse-gram weights now use a fixed English letter-frequency prior: rarer
 letter pairs receive higher weights, with deterministic hash tie-breaking.
-Index logic v5 requires rebuilding older indexes; default search does this
-automatically, while `--no-refresh` rejects them. See the
+The default build uses index logic v5. Search automatically rebuilds
+incompatible indexes unless `--no-refresh` is set, in which case it rejects them. See the
 [weighting rules and compatibility](docs/letter-frequency-weights.md).
 
 ## Install
@@ -30,6 +30,24 @@ cargo install --path .
 ```
 
 The executable is named after this directory: `coderg`.
+
+### Smaller indexes
+
+For a disk-constrained checkout, build with `--features small-index` (index
+logic v6). This keeps every trigram and only the 6–8 byte sparse grams. The
+[Chromium benchmark](docs/sparse-key-count.md#small-index) used 767 MiB
+instead of 1,900 MiB. Savings depend on the corpus. Some searches can slow
+down because shorter grams may match more files.
+
+```sh
+cargo build --release --features small-index
+target/release/coderg index --index-dir /path/to/new-index /path/to/repository
+target/release/coderg search --index-dir /path/to/new-index -F 'MAX_FILE_SIZE' /path/to/repository
+```
+
+Use the same build for indexing, updates and queries. If you use both builds,
+give each a separate index directory outside the source tree to avoid repeated
+rebuilds. Switching builds does not shrink existing segment files in place.
 
 ## Usage
 

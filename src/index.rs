@@ -31,8 +31,9 @@ pub(crate) mod events;
 #[path = "index/snapshots.rs"]
 mod snapshots;
 
-// v5 changes sparse-gram selection to the fixed letter-frequency prior.
-const VERSION: u32 = 5;
+// A v5 query can require keys omitted by the small index. Never mix profiles
+// during search or incremental updates.
+const VERSION: u32 = if cfg!(feature = "small-index") { 6 } else { 5 };
 // Small snapshots do not amortize the parallel walker's worker startup and
 // shutdown costs. This hint only selects how to walk; every file is checked.
 const MAX_SERIAL_WALK_FILES: usize = 512;

@@ -5,7 +5,9 @@ use std::{
 };
 
 pub const MIN_GRAM: usize = 3;
-pub(crate) const MAX_GRAM: usize = 24;
+// Both profiles keep every trigram. Only longer sparse spans are restricted.
+const MIN_SPARSE: usize = if cfg!(feature = "small-index") { 6 } else { 4 };
+pub(crate) const MAX_GRAM: usize = if cfg!(feature = "small-index") { 8 } else { 24 };
 const HASH_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const HASH_PRIME: u64 = 0x1000_0000_01b3;
 const PAIR_TABLE_THRESHOLD: usize = 4096;
@@ -194,7 +196,8 @@ fn for_each_sparse_gram<'a>(bytes: &'a [u8], mut emit: impl FnMut(usize, &'a [u8
             hash_state = extend_hash(hash_state, bytes[start + len - 1]);
             let right_index = start + len - 2;
             let right = weight(right_index);
-            if left > max_inside && right > max_inside {
+            // Shorter spans still contribute interior weights and hash bytes.
+            if len >= MIN_SPARSE && left > max_inside && right > max_inside {
                 emit(
                     start,
                     &bytes[start..start + len],
@@ -413,6 +416,27 @@ mod tests {
     }
 
     #[test]
+    fn gram_lengths_match_index_profile() {
+        let mut state = 42u64;
+        let bytes: Vec<u8> = (0..32768)
+            .map(|_| {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                (state >> 32) as u8
+            })
+            .collect();
+        let mut lengths = std::collections::BTreeSet::new();
+        for_each_key_length(&bytes, |_, len| {
+            lengths.insert(len);
+        });
+        let expected = if cfg!(feature = "small-index") {
+            vec![3, 6, 7, 8]
+        } else {
+            (3..=24).collect()
+        };
+        assert_eq!(lengths.into_iter().collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
     fn sparse_emissions_are_linear_even_before_deduplication() {
         // Crossing spans (a,c) and (b,d) with a < b < c < d would require
         // both w(b) < w(c) and w(c) < w(b). Noncrossing edges on n-1
@@ -456,7 +480,7 @@ mod tests {
                     let sparse = weights[start + 1..right_index]
                         .iter()
                         .all(|&inside| weights[start] > inside && weights[right_index] > inside);
-                    if len == MIN_GRAM || sparse {
+                    if len == MIN_GRAM || (len >= MIN_SPARSE && sparse) {
                         let gram = &bytes[start..start + len];
                         expected.push((gram.to_vec(), hash(gram)));
                     }

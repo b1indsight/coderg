@@ -196,14 +196,25 @@ fn run(root: &Path, args: &[&str]) -> std::process::Output {
 }
 
 #[test]
-fn old_weight_version_requires_rebuild_before_searching() {
+fn incompatible_gram_versions_require_rebuild_before_searching() {
+    let (current, other) = if cfg!(feature = "small-index") {
+        (6, 5)
+    } else {
+        (5, 6)
+    };
+    for incompatible in [4, other] {
+        check_version_rebuild(current, incompatible);
+    }
+}
+
+fn check_version_rebuild(current: u32, incompatible: u32) {
     let root = tempfile::tempdir().unwrap();
     fs::write(root.path().join("source.txt"), "equalize quartz\n").unwrap();
     run(root.path(), &["index"]);
     let binary = root.path().join(".coderg-index/manifest.bin");
     let mut old = format::read(&binary).unwrap();
-    assert_eq!(old.version, 5);
-    old.version = 4;
+    assert_eq!(old.version, current);
+    old.version = incompatible;
     fs::write(&binary, format::encode(&old).unwrap()).unwrap();
 
     let rejected = Command::new(env!("CARGO_BIN_EXE_coderg"))
@@ -213,12 +224,12 @@ fn old_weight_version_requires_rebuild_before_searching() {
         .unwrap();
     assert_eq!(rejected.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("rebuild the index"));
-    assert_eq!(format::read(&binary).unwrap().version, 4);
+    assert_eq!(format::read(&binary).unwrap().version, incompatible);
 
     let rebuilt = run(root.path(), &["search", "-F", "equalize quartz"]);
     assert_eq!(rebuilt.stdout, b"source.txt:1:equalize quartz\n");
     assert!(String::from_utf8_lossy(&rebuilt.stderr).contains("building index"));
-    assert_eq!(format::read(&binary).unwrap().version, 5);
+    assert_eq!(format::read(&binary).unwrap().version, current);
     run(
         root.path(),
         &["search", "--no-refresh", "-F", "equalize quartz"],
