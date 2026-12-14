@@ -130,6 +130,8 @@ pub struct Manifest {
     pub git_head: Option<String>,
     pub git_tree: Option<String>,
     pub source_state: Vec<FileState>,
+    /// Postings use the zero-based position in this vector as the document ID.
+    /// Keep inactive entries in place while any segment still uses these IDs.
     pub documents: Vec<Document>,
     pub segments: Vec<SegmentMeta>,
 }

@@ -1,5 +1,35 @@
 # Manifest 二进制格式
 
+## 路径与文档 ID
+
+默认索引把映射保存在 `.coderg-index/manifest.bin` 的 [`Manifest.documents`](../src/manifest.rs) 数组中。
+文档 ID 就是从 0 开始的数组下标（`u32`）。例如 `documents[7].path` 为 `src/main.rs`，
+则该记录的 ID 为 7。路径相对于索引根目录，所以 `tests/main.rs` 有自己的 ID。
+`source_state` 用于比较文件状态，它的下标不能用来查文档 ID。
+
+用下面的命令查看已发布索引中的活动路径及其 ID。先取下标再过滤，才能保留删除文件留下的编号空缺。
+
+```sh
+coderg stats /path/to/repository --json |
+  jq '.documents | to_entries[] | select(.value.active) | {id: .key, path: .value.path}'
+```
+
+[构建和刷新](../src/index.rs)时，coderg 根据仓库状态选择维护方式。
+
+- **没有 Git 提交树**时，全量构建按扫描所得的路径顺序编号。增量刷新从活动记录临时建立
+  `active_by_path` 哈希表。同路径修改沿用 ID，新增路径在数组末尾追加。删除只将旧记录标为
+  `active = false`。如果一次刷新已记录删除，之后再创建同一路径会分配新 ID。
+- **有 Git 提交树**时，[快照刷新](../src/index/snapshots.rs)从全部记录建立路径表，包括已停用的记录。
+  在同一个[快照缓存周期](commit-snapshots.md)内，恢复旧路径会复用原 ID，首次出现的路径才会追加。
+
+重命名按旧路径消失、新路径出现处理。全量重建可能重新编号，因此跨重建引用文件时应保存路径。
+
+[搜索](../src/manifest/view.rs)按 ID 读取记录，只接受 `active` 和 `searchable` 都为真的文档，
+并要求倒排记录所在段与文档的 `segment_id` 一致。这样，同路径修改后，旧段里的命中就会失效。
+[合并段](../src/compaction.rs)时只更新相关文档的 `segment_id`，文档 ID 保持不变。
+
+## 格式与兼容性
+
 可选内容身份格式新增 `CDRGMF02`：8 字节头、20 字节 payload 校验和、
 bincode payload。校验和同时用作发布身份，payload 新增文档注册表身份。
 新版本仍读 `CDRGMF01` 和旧 JSON，非快照路径仍写 v1；旧二进制读取 v2 需要重建索引。

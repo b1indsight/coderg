@@ -4,7 +4,7 @@
 It follows the design described in Cursor's
 [Fast regex search](https://cursor.com/cn/blog/fast-regex-search) article:
 
-- source files are mapped to numeric document IDs;
+- [source paths are mapped to numeric document IDs](docs/manifest-format.md#路径与文档-id);
 - deterministic sparse N-grams form a hashed inverted index;
 - a sorted, memory-mapped lookup table points into delta-compressed posting
   lists stored in a separate file;
