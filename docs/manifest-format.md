@@ -7,6 +7,38 @@
 则该记录的 ID 为 7。路径相对于索引根目录，所以 `tests/main.rs` 有自己的 ID。
 `source_state` 用于比较文件状态，它的下标不能用来查文档 ID。
 
+### 索引结构图
+
+假设 `src/main.rs` 从段 12 更新到段 15，两个版本都包含查询用的同一个 N-gram。
+图中实线表示索引中的引用和查询路径，虚线表示刷新时临时建立的映射。段文件名省略了前导零。
+
+```mermaid
+flowchart TD
+    subgraph manifest[".coderg-index/manifest.bin"]
+        states["source_state<br/>路径、长度、修改时间"]
+        docs["documents[7] · src/main.rs<br/>active = true<br/>searchable = true<br/>segment_id = 15"]
+        segments["segments · 段目录<br/>段 ID → 两个文件的路径"]
+    end
+    docs -.->|按路径建立反向映射| paths["刷新时的内存表<br/>src/main.rs → 文档 ID 7"]
+    segments --> hash["在 segments/ 下逐段<br/>查找 N-gram 哈希"]
+    old["12.lookup<br/>内联文档 ID 7"]
+    lookup["15.lookup<br/>倒排列表位置"]
+    postings["15.postings<br/>文档 ID 列表 3, 7, 9"]
+    lookup --> postings
+    hash --> old
+    hash --> lookup
+    old -->|段 12 的 ID 7| check
+    postings -->|段 15 的 ID 7| check
+    docs --> check{"文档有效且可搜索？<br/>来源段匹配吗？"}
+    check -->|段 12 · 不匹配| skip["忽略旧版本"]
+    check -->|段 15 · 匹配| file["读取 src/main.rs 验证匹配"]
+```
+
+同一个文档 ID 可以出现在多个[不可变段](../src/segment.rs)中。写入新段并更新文档记录后，
+搜索就能排除旧版本，无需立即改写旧段。
+
+### 查看和维护映射
+
 用下面的命令查看已发布索引中的活动路径及其 ID。先取下标再过滤，才能保留删除文件留下的编号空缺。
 
 ```sh
