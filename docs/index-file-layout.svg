@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="800" viewBox="0 0 1000 800" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">coderg 索引文件结构</title>
+  <desc id="desc">manifest.bin 保存文档表和段目录。每段包含一对 lookup 和 postings 文件。lookup 按哈希定位文档 ID 或倒排列表。解码得到的 ID 7 对应 documents[7]，路径为 src/main.rs，当前段为 15。</desc>
+  <defs>
+    <style>
+      text { font: 18px "PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif; fill: #182f49 }
+      .code { font-family: Menlo,Consolas,monospace }
+      .heading { font-size: 29px; font-weight: 700 }
+      .label { font-weight: 700; font-size: 20px }
+      .note { font-size: 16px; fill: #435971 }
+      .white { fill: white }
+      .blue { fill: #234c9c }
+      .teal { fill: #00685f }
+      .rule { stroke: #c9d6e3; fill: none }
+      .link { stroke: #48627d; fill: none; stroke-width: 2; marker-end: url(#arrow) }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0L10 5L0 10Z" fill="#48627d"/>
+    </marker>
+  </defs>
+  <rect width="1000" height="800" fill="#f4f7fb"/>
+  <text x="32" y="49" class="heading">索引文件结构</text>
+  <text x="968" y="47" text-anchor="end" class="code">.coderg-index/</text>
+
+  <g transform="translate(32 78)">
+    <rect width="936" height="228" rx="10" fill="white" stroke="#c9d6e3"/>
+    <path d="M0 10Q0 0 10 0H926Q936 0 936 10V50H0Z" fill="#193654"/>
+    <text x="20" y="33" class="code label white">manifest.bin</text>
+    <text x="915" y="32" text-anchor="end" class="white">格式头 → 校验和（仅 v2）→ bincode 数据</text>
+    <path d="M246 50V228M624 50V228" class="rule"/>
+    <text x="20" y="87" class="code label">source_state</text>
+    <text x="20" y="122">文件状态快照</text>
+    <text x="20" y="156" class="note">路径、长度、修改时间</text>
+    <text x="20" y="193" class="note">刷新时用来识别变更</text>
+    <rect x="262" y="67" width="346" height="145" rx="6" fill="#e5f6f1"/>
+    <text x="280" y="98" class="code label teal">documents[7]</text>
+    <text x="280" y="129" class="code">path = src/main.rs</text>
+    <text x="280" y="160" class="code">segment_id = 15</text>
+    <text x="280" y="191" class="note">文档 ID 为数组下标，当前有效且可搜索</text>
+    <text x="648" y="87" class="code label">segments</text>
+    <text x="648" y="122">段目录 · 以段 15 为例</text>
+    <text x="648" y="156" class="code">id = 15</text>
+    <text x="648" y="193" class="note">lookup 和 postings 文件路径</text>
+  </g>
+
+  <path d="M812 306V344H250V382" class="link"/>
+  <path d="M750 344V382" class="link"/>
+  <text x="32" y="350" class="code label">segments/</text>
+  <g transform="translate(32 384)">
+    <rect width="436" height="262" rx="10" fill="white" stroke="#c9d6e3"/>
+    <path d="M0 10Q0 0 10 0H426Q436 0 436 10V50H0Z" fill="#234c9c"/>
+    <text x="20" y="32" class="code white">00000000000000000015.lookup</text>
+    <path d="M0 112H436M0 174H436" class="rule"/>
+    <text x="20" y="88" class="label blue">文件头</text>
+    <text x="140" y="88" class="code">CODERGL5</text>
+    <text x="416" y="88" text-anchor="end" class="note">共 32 字节</text>
+    <text x="20" y="150" class="label blue">块目录</text>
+    <text x="140" y="150">首个哈希、偏移等，每项 16 字节</text>
+    <text x="20" y="211" class="label blue">数据块</text>
+    <text x="140" y="211">单个 ID 直接内联</text>
+    <text x="140" y="242">多个 ID 存储列表字节长度</text>
+  </g>
+  <path d="M468 620H530" class="link"/>
+  <text x="500" y="603" class="note" text-anchor="middle">定位</text>
+  <g transform="translate(532 384)">
+    <rect width="436" height="262" rx="10" fill="white" stroke="#c9d6e3"/>
+    <path d="M0 10Q0 0 10 0H426Q436 0 436 10V50H0Z" fill="#00685f"/>
+    <text x="20" y="32" class="code white">00000000000000000015.postings</text>
+    <path d="M0 112H436" class="rule"/>
+    <text x="20" y="88" class="label teal">文件头</text>
+    <text x="140" y="88" class="code">CODERGP6</text>
+    <text x="416" y="88" text-anchor="end" class="note">共 8 字节</text>
+    <text x="20" y="150" class="label teal">倒排列表</text>
+    <text x="140" y="150">首个 ID + 后续 ID 差值</text>
+    <rect x="20" y="174" width="396" height="72" rx="6" fill="#e5f6f1"/>
+    <text x="36" y="204" class="teal">编码示例</text>
+    <text x="140" y="204" class="code">3, +4, +2</text>
+    <text x="36" y="232" class="teal">解码结果</text>
+    <text x="140" y="232" class="code">3, 7, 9</text>
+  </g>
+  <path d="M750 646V680" class="link"/>
+  <rect x="32" y="682" width="936" height="86" rx="10" fill="#193654"/>
+  <text x="54" y="718" class="label white">按 ID 查路径</text>
+  <text x="222" y="718" class="code label white">7 → documents[7] → src/main.rs</text>
+  <text x="54" y="749" class="white">段 15 与记录中的 segment_id 一致，保留该候选文件。旧段 12 中的同一 ID 会被过滤。</text>
+</svg>
