@@ -552,9 +552,13 @@ fn hash_file_chunks(
 }
 
 fn hash_reader_chunks(
-    mut file: impl Read,
+    file: impl Read,
     mut emit: impl FnMut(Vec<ngram::GramHash>) -> Result<()>,
 ) -> Result<()> {
+    read_chunks(file, |bytes| emit(ngram::hashes_for_chunk(bytes)))
+}
+
+fn read_chunks(mut file: impl Read, mut emit: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
     let mut bytes = [0; CHUNK_BYTES];
     let mut retained = 0;
     loop {
@@ -575,7 +579,7 @@ fn hash_reader_chunks(
         if retained > 0 && len == retained {
             break;
         }
-        emit(ngram::hashes_for_chunk(&bytes[..len]))?;
+        emit(&bytes[..len])?;
         if len < bytes.len() {
             break;
         }
@@ -980,6 +984,49 @@ pub fn stats(path: &Path, requested_index_dir: Option<&Path>) -> Result<Stats> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // One byte per possible on-disk key. Keep the shortest gram so cumulative
+    // counts are exact even when different lengths collide after compaction.
+    #[test]
+    #[ignore = "set CODERG_CORPUS to a source tree; requires 4 GiB for key lengths"]
+    fn profile_sparse_keys() -> Result<()> {
+        use std::sync::atomic::AtomicU8;
+
+        let root = resolve_root(Path::new(
+            &std::env::var_os("CODERG_CORPUS").context("set CODERG_CORPUS")?,
+        ))?;
+        let files = collect_files(&root, &resolve_index_dir(&root, None), None)?;
+        let mut lengths = Vec::new();
+        lengths.resize_with(usize::try_from(1u64 << 32)?, || AtomicU8::new(u8::MAX));
+        files.par_iter().try_for_each(|file| -> Result<()> {
+            read_chunks(File::open(root.join(&file.path))?, |bytes| {
+                ngram::for_each_key_length(bytes, |key, len| {
+                    let slot = &lengths[key as usize];
+                    let len = len as u8;
+                    if len < slot.load(Ordering::Relaxed) {
+                        slot.fetch_min(len, Ordering::Relaxed);
+                    }
+                });
+                Ok(())
+            })
+        })?;
+        let mut counts = [0u64; 256];
+        for len in lengths {
+            counts[len.into_inner() as usize] += 1;
+        }
+        let mut total = 0;
+        println!("max_len,new_keys,total_keys");
+        for (len, count) in counts
+            .iter()
+            .enumerate()
+            .take(ngram::MAX_GRAM + 1)
+            .skip(ngram::MIN_GRAM)
+        {
+            total += count;
+            println!("{len},{count},{total}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn chunked_hashes_match_whole_files_including_boundaries() {

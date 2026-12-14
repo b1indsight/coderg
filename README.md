@@ -137,7 +137,10 @@ physical compaction rewrites all participating index records.
 Default `stats` reports base/middle bytes, segment counts, `generational`, and
 `maintenance due`. Below 32 MiB, the middle fields represent accumulated deltas
 and the threshold field means the 8 MiB rebuild threshold. `index bytes` counts
-only the current manifest and its referenced segments. `stats --json` exports
+only the current manifest and its referenced segments. `n-grams` sums distinct
+keys per segment, so a key in two segments counts twice. See the
+[sparse key count breakdown](docs/sparse-key-count.md) for a source-level
+count by gram length. `stats --json` exports
 the full manifest; `compact --json` exports the selected/merged inputs.
 
 The latest [three-size benchmark](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/size-tiers-2026-09-10.md)

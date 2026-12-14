@@ -154,6 +154,11 @@ fn compact_hash(hash: u64) -> GramHash {
     hash as u32 ^ (hash >> 32) as u32
 }
 
+#[cfg(test)]
+pub(crate) fn for_each_key_length(bytes: &[u8], mut emit: impl FnMut(GramHash, usize)) {
+    for_each_sparse_gram(bytes, |_, gram, hash| emit(compact_hash(hash), gram.len()));
+}
+
 fn for_each_sparse_gram<'a>(bytes: &'a [u8], mut emit: impl FnMut(usize, &'a [u8], u64)) {
     if bytes.len() < MIN_GRAM {
         return;
@@ -404,6 +409,23 @@ mod tests {
         assert!(all.len() > 128);
         for limit in [0, 1, 4, 128] {
             assert_eq!(covering_hashes(&literal, limit), all[..limit]);
+        }
+    }
+
+    #[test]
+    fn sparse_emissions_are_linear_even_before_deduplication() {
+        // Crossing spans (a,c) and (b,d) with a < b < c < d would require
+        // both w(b) < w(c) and w(c) < w(b). Noncrossing edges on n-1
+        // bigram positions number at most 2(n-1)-3, including all trigrams.
+        for bytes in [
+            b"abc".as_slice(),
+            b"MAX_FILE_SIZE",
+            &[b'a'; 4096],
+            &b"abcdefghijklmnopqrstuvwxyz0123456789".repeat(128),
+        ] {
+            let mut emitted = 0;
+            for_each_key_length(bytes, |_, _| emitted += 1);
+            assert!((bytes.len() - 2..=2 * bytes.len() - 5).contains(&emitted));
         }
     }
 
