@@ -34,6 +34,20 @@ python3 -m venv .venv
   --force-device-scale-factor=2 --screenshot="$PWD/flow.png" "file://$PWD/flow.html"
 ```
 
+## 索引文件结构
+
+![.coderg-index 目录下的活动清单、不可变段、Git 快照缓存、读写锁与可选的 macOS 事件记录。](storage.png)
+
+**图注**　查询从 `manifest.bin` 找到当前有效的索引段。每段有一对同名文件。在 `.lookup` 中找到哈希键后，若记录内联了文件 ID，就直接返回该 ID。其余命中记录则按位置读取 `.postings` 中的压缩列表。新增工作区变更可以写入新段，Git 快照可复用已有段。
+
+图中展示已有提交的 Git 仓库，使用默认目录 `.coderg-index/`。`<id>` 是补齐到 20 位的十进制段编号。`<epoch>` 是补齐到 20 位的缓存代号，`<tree>` 是 Git 树对象 ID。普通未变更查询无需加载快照缓存。没有提交的仓库和非 Git 目录不使用该缓存。`fsevents.bin` 仅在 macOS 上按需生成。
+
+参见[清单格式](../manifest-format.md)、[段文件读写](../../src/segment.rs)、[快照管理](../commit-snapshots.md)和[事件回放](../../src/index/events.rs)。
+
+[浏览器预览](storage.html) · [可编辑 SVG](storage.svg) · [双倍分辨率 PNG](storage.png)
+
+导出时沿用上方 Chrome 命令，将 `flow.html` 和 `flow.png` 换成 `storage.html` 和 `storage.png`，窗口尺寸改为 `--window-size=840,496`。
+
 ## Sparse N-gram 生成示例：`git log`
 
 ![git log 生成五个三元组和两个四字节片段 git•、•log。](sparse.png)

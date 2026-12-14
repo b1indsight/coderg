@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>coderg 索引文件结构</title>
+<style>
+  body { margin: auto; max-width: 840px; color: #505d6b; font: 16px/1.65 sans-serif }
+  img { display: block; width: 100% }
+  figure { margin: 0 }
+  figcaption { margin: 12px 4% }
+</style>
+<figure>
+  <img src="storage.svg" alt="索引目录包含活动清单、索引段、Git 快照缓存、锁文件和可选的 macOS 事件游标。">
+  <figcaption>同一段的两个文件共享段 ID。查询先从清单找到有效段，再查找哈希键。若文件 ID 已内联在 lookup 中，就可以跳过对应的倒排表读取。Git 快照可引用已有段，无需复制整份索引。</figcaption>
+</figure>
+</html>
