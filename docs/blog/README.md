@@ -53,6 +53,20 @@ python3 -m venv .venv
 
 导出时沿用上方 Chrome 命令，将 `flow.html` 和 `flow.png` 换成 `storage.html` 和 `storage.png`，窗口尺寸改为 `--window-size=840,502`。
 
+## Manifest 加载优化
+
+![Chromium 热缓存下，普通读取并完整解析的索引加载耗时为 177.88 ms，mmap 配合按需解析为 16.54 ms。](manifest.png)
+
+**图注**　[2026-12-13 Chromium 对照实验](https://github.com/b1indsight/coderg/blob/e9b2e68ee7bf5f5ec53e0b5e6bf59b17538f73ba/docs/interior-alternation.md#单独测量-manifest-的-mmap-收益)在 macOS 上轮换测试四种组合。保持普通读取时，仅改用记录视图按需解析，索引加载就从 177.88 ms 降至 23.20 ms。再使用 mmap，降至 16.54 ms。与第一行相比，加载耗时减少 **90.7%**。
+
+加载计时包含打开索引段。整次搜索使用同一条正则，包含加载，且关闭工作区刷新（`--no-refresh`）。两列均为历史实测，不能据此推算默认搜索的提速幅度。
+
+另一次[早期格式对比](../manifest-format.md)单独测量 JSON 改为二进制的效果。Chromium 的 manifest 从 207.88 MiB 缩至 110.23 MiB，读取和解析中位数从 205.08 ms 降至 30.76 ms。两次实验的计时范围不同。
+
+[可编辑 HTML 表格](manifest.html) · [双倍分辨率 PNG](manifest.png)
+
+导出时沿用上方 Chrome 命令，将 `flow.html` 和 `flow.png` 换成 `manifest.html` 和 `manifest.png`，窗口尺寸改为 `--window-size=840,268`。
+
 ## Sparse N-gram 生成示例：`git log`
 
 ![git log 生成五个三元组和两个四字节片段 git•、•log。](sparse.png)

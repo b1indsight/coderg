@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chromium 上的 manifest 加载对比</title>
+<style>
+  body { margin: auto; max-width: 840px; color: #2f343b; font: 18px "PingFang SC", "Noto Sans CJK SC", sans-serif }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums }
+  caption { padding-left: 18px; text-align: left; font-size: 16px; color: #525e6c; line-height: 44px }
+  th, td { padding: 0 18px; height: 44px; text-align: left; white-space: nowrap }
+  :is(th, td):nth-child(n+3) { text-align: right }
+  thead { background: #edf3f8; color: #386483 }
+  tbody tr + tr { border-top: 1px solid #dbe2e7 }
+  tbody tr:last-child { background: #f9f0e7; color: #805331; font-weight: 600 }
+  @media (max-width: 680px) {
+    body, caption { font-size: 13px }
+    th, td { padding: 0 5px; white-space: normal }
+    caption { line-height: 1.6 }
+  }
+</style>
+<table>
+  <caption>Chromium　·　manifest 约 110 MiB　·　热缓存，关闭刷新，12 轮中位数</caption>
+  <thead>
+    <tr><th>读取方式</th><th>解析方式</th><th>索引加载（ms）</th><th>整次搜索（ms）</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>普通读取</td><td>完整解析</td><td>177.88</td><td>260.24</td></tr>
+    <tr><td>mmap</td><td>完整解析</td><td>172.93</td><td>253.67</td></tr>
+    <tr><td>普通读取</td><td>按需解析</td><td>23.20</td><td>95.52</td></tr>
+    <tr><td>mmap</td><td>按需解析</td><td>16.54</td><td>87.93</td></tr>
+  </tbody>
+</table>
+</html>
