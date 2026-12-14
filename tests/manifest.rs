@@ -197,12 +197,10 @@ fn run(root: &Path, args: &[&str]) -> std::process::Output {
 
 #[test]
 fn incompatible_gram_versions_require_rebuild_before_searching() {
-    let (current, other) = if cfg!(feature = "small-index") {
-        (6, 5)
-    } else {
-        (5, 6)
-    };
-    for incompatible in [4, other] {
+    let current = 5
+        + u32::from(cfg!(feature = "small-index"))
+        + 2 * u32::from(cfg!(feature = "separator-weights"));
+    for incompatible in (4..=8).filter(|&version| version != current) {
         check_version_rebuild(current, incompatible);
     }
 }

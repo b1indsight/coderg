@@ -49,6 +49,15 @@ Use the same build for indexing, updates and queries. If you use both builds,
 give each a separate index directory outside the source tree to avoid repeated
 rebuilds. Switching builds does not shrink existing segment files in place.
 
+### Experimental separator weights
+
+Build with `cargo build --release --features separator-weights` to favor
+gram boundaries at ASCII whitespace and punctuation. Every pair containing
+`_` keeps its original weight, including pairs next to punctuation. The same
+rule applies to all indexed text and query literals. This uses index logic v7,
+or v8 when combined with `small-index`. Use a fresh index directory for each
+configuration. See the [separator experiment](docs/sparse-key-count.md#separator-weights).
+
 ## Usage
 
 ```sh

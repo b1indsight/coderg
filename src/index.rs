@@ -31,9 +31,17 @@ pub(crate) mod events;
 #[path = "index/snapshots.rs"]
 mod snapshots;
 
-// A v5 query can require keys omitted by the small index. Never mix profiles
-// during search or incremental updates.
-const VERSION: u32 = if cfg!(feature = "small-index") { 6 } else { 5 };
+// Both length limits and pair weights change the keys required by queries.
+// Never reuse postings built with a different combination.
+const VERSION: u32 = match (
+    cfg!(feature = "small-index"),
+    cfg!(feature = "separator-weights"),
+) {
+    (false, false) => 5,
+    (true, false) => 6,
+    (false, true) => 7,
+    (true, true) => 8,
+};
 // Small snapshots do not amortize the parallel walker's worker startup and
 // shutdown costs. This hint only selects how to walk; every file is checked.
 const MAX_SERIAL_WALK_FILES: usize = 512;

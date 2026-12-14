@@ -8,6 +8,7 @@ autobenches = false
 
 [features]
 small-index = []
+separator-weights = []
 
 [dependencies]
 anyhow = "1.0"

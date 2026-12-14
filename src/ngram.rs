@@ -232,7 +232,22 @@ fn pair_weight_value(value: u16) -> u64 {
     // and pair order) without reversing the frequency preference.
     let rarity = COMMON_FREQUENCY * COMMON_FREQUENCY - byte_frequency(left) * byte_frequency(right);
     let tie_break = mix(u64::from(value) ^ 0x9e37_79b9_7f4a_7c15) & u64::from(u32::MAX);
-    (u64::from(rarity) << 32) | tie_break
+    let weight = (u64::from(rarity) << 32) | tie_break;
+    // Rarity fits in 28 bits. Use the free top bit to rank separator pairs
+    // first while preserving the original ordering within each group.
+    if cfg!(feature = "separator-weights")
+        && left != b'_'
+        && right != b'_'
+        && (is_separator(left) || is_separator(right))
+    {
+        weight | (1 << 63)
+    } else {
+        weight
+    }
+}
+
+fn is_separator(byte: u8) -> bool {
+    byte.is_ascii_whitespace() || byte.is_ascii_punctuation()
 }
 
 fn byte_frequency(byte: u8) -> u32 {
@@ -513,7 +528,7 @@ mod tests {
     }
 
     #[test]
-    fn frequency_prior_folds_ascii_case_and_does_not_boost_nonletters() {
+    fn frequency_prior_folds_ascii_case_and_preserves_nonletter_frequencies() {
         for letter in b'a'..=b'z' {
             assert_eq!(
                 byte_frequency(letter),
@@ -526,11 +541,51 @@ mod tests {
         }
         for byte in 0..=u8::MAX {
             if !byte.is_ascii_alphabetic() {
-                assert_eq!(pair_weight(&[byte, b'_']) >> 32, 0);
+                assert_eq!(byte_frequency(byte), COMMON_FREQUENCY);
             }
         }
         assert!(pair_weight(b"qz") > pair_weight(b"th"));
         assert!(pair_weight(b"th") > pair_weight(b"ee"));
+    }
+
+    #[test]
+    fn separator_boost_preserves_identifier_and_underscore_weights() {
+        let enabled = cfg!(feature = "separator-weights");
+        for &byte in b" \t\r\n.,:;(){}[]<>=+-*/!&|#\"'" {
+            for pair in [[byte, b'e'], [b'e', byte], [byte, b' ']] {
+                assert_eq!(pair_weight(&pair) > pair_weight(b"zz"), enabled);
+            }
+        }
+        for byte in 0..=u8::MAX {
+            for pair in [[byte, b'_'], [b'_', byte]] {
+                let value = u16::from_le_bytes(pair);
+                let rarity = COMMON_FREQUENCY * (COMMON_FREQUENCY - byte_frequency(byte));
+                let tie = mix(u64::from(value) ^ 0x9e37_79b9_7f4a_7c15) & u64::from(u32::MAX);
+                assert_eq!(pair_weight(&pair), (u64::from(rarity) << 32) | tie);
+            }
+        }
+        for pair in [b"aa", b"0z", b"Z8", b"99", b"\xc3\xa9"] {
+            assert_eq!(pair_weight(pair) >> 63, 0);
+        }
+    }
+
+    #[test]
+    #[cfg(not(feature = "small-index"))]
+    fn separator_weights_shorten_cross_word_spans_but_keep_snake_case() {
+        let longest = |bytes: &[u8]| {
+            let mut max_len = 0;
+            for_each_sparse_gram(bytes, |_, gram, _| max_len = max_len.max(gram.len()));
+            max_len
+        };
+        assert_eq!(longest(b"foo_bar"), 6);
+        assert_eq!(
+            longest(b"foo bar"),
+            if cfg!(feature = "separator-weights") {
+                4
+            } else {
+                6
+            }
+        );
     }
 
     #[test]
