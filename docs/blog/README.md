@@ -36,13 +36,13 @@ python3 -m venv .venv
 
 ## Sparse N-gram 生成示例：`git log`
 
-![git log 生成五个三元组和两个四字节片段 git␣、␣log。](sparse.png)
+![git log 生成五个三元组和两个四字节片段 git•、•log。](sparse.png)
 
-**图注**　`␣` 表示一个 ASCII 空格。图中 1–6 是六个相邻字节对按 [v7 权重](../letter-frequency-weights.md)从低到高的排名。含空格的 `t␣` 和 `␣l` 分别排在 5 和 6。
+**图注**　`•` 表示一个 ASCII 空格。图中 1–6 是六个相邻字节对按 [v7 权重](../letter-frequency-weights.md)从低到高的排名。含空格的 `t•` 和 `•l` 分别排在 5 和 6。
 
-[生成片段](../../src/ngram.rs)时保留全部五个三元组。对于 4–24 字节的片段，首个和末个字节对的权重都必须严格高于所有内部字节对。`git␣` 两端的 4 和 5 都高于内部的 1，`␣log` 两端的 6 和 3 都高于内部的 2。其余长片段都有一个含空格的字节对落在内部，权重高于至少一端。因此共生成七个片段。
+[生成片段](../../src/ngram.rs)时保留全部五个三元组。对于 4–24 字节的片段，首个和末个字节对的权重都必须严格高于所有内部字节对。`git•` 两端的 4 和 5 都高于内部的 1，`•log` 两端的 6 和 3 都高于内部的 2。其余长片段都有一个含空格的字节对落在内部，权重高于至少一端。因此共生成七个片段。
 
-[浏览器预览](sparse.html) · [可编辑 SVG](sparse.svg) · [双倍分辨率 PNG](sparse.png)
+[浏览器预览](sparse.html) • [可编辑 SVG](sparse.svg) • [双倍分辨率 PNG](sparse.png)
 
 导出时沿用上方 Chrome 命令，将 `flow.html` 和 `flow.png` 换成 `sparse.html` 和 `sparse.png`，窗口尺寸改为 `--window-size=840,428`。
 
