@@ -31,17 +31,8 @@ pub(crate) mod events;
 #[path = "index/snapshots.rs"]
 mod snapshots;
 
-// Both length limits and pair weights change the keys required by queries.
-// Never reuse postings built with a different combination.
-const VERSION: u32 = match (
-    cfg!(feature = "small-index"),
-    cfg!(feature = "separator-weights"),
-) {
-    (false, false) => 5,
-    (true, false) => 6,
-    (false, true) => 7,
-    (true, true) => 8,
-};
+// Keep compatibility with the original v7 separator-weighted 3–24 byte index.
+const VERSION: u32 = 7;
 // Small snapshots do not amortize the parallel walker's worker startup and
 // shutdown costs. This hint only selects how to walk; every file is checked.
 const MAX_SERIAL_WALK_FILES: usize = 512;

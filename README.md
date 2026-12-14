@@ -17,11 +17,14 @@ It follows the design described in Cursor's
 - small bases rebuild at 8 MiB of accumulated deltas; bases of at least 32 MiB
   use B/M generations with a 25% merge threshold.
 
-Sparse-gram weights now use a fixed English letter-frequency prior: rarer
-letter pairs receive higher weights, with deterministic hash tie-breaking.
-The default build uses index logic v5. Search automatically rebuilds
-incompatible indexes unless `--no-refresh` is set, in which case it rejects them. See the
-[weighting rules and compatibility](docs/letter-frequency-weights.md).
+Sparse grams favor boundaries at ASCII whitespace and punctuation. Pairs
+containing `_` keep their original weights. Within each group, rarer English
+letter pairs rank higher, with deterministic hash tie-breaking. See the
+[weighting rules](docs/letter-frequency-weights.md) and
+[index size comparison](docs/sparse-key-count.md#separator-weights).
+
+Index logic v7 reuses existing v7 indexes. Search automatically rebuilds
+incompatible indexes unless `--no-refresh` is set, in which case it rejects them.
 
 ## Install
 
@@ -30,33 +33,6 @@ cargo install --path .
 ```
 
 The executable is named after this directory: `coderg`.
-
-### Smaller indexes
-
-For a disk-constrained checkout, build with `--features small-index` (index
-logic v6). This keeps every trigram and only the 6–8 byte sparse grams. The
-[Chromium benchmark](docs/sparse-key-count.md#small-index) used 767 MiB
-instead of 1,900 MiB. Savings depend on the corpus. Some searches can slow
-down because shorter grams may match more files.
-
-```sh
-cargo build --release --features small-index
-target/release/coderg index --index-dir /path/to/new-index /path/to/repository
-target/release/coderg search --index-dir /path/to/new-index -F 'MAX_FILE_SIZE' /path/to/repository
-```
-
-Use the same build for indexing, updates and queries. If you use both builds,
-give each a separate index directory outside the source tree to avoid repeated
-rebuilds. Switching builds does not shrink existing segment files in place.
-
-### Experimental separator weights
-
-Build with `cargo build --release --features separator-weights` to favor
-gram boundaries at ASCII whitespace and punctuation. Every pair containing
-`_` keeps its original weight, including pairs next to punctuation. The same
-rule applies to all indexed text and query literals. This uses index logic v7,
-or v8 when combined with `small-index`. Use a fresh index directory for each
-configuration. See the [separator experiment](docs/sparse-key-count.md#separator-weights).
 
 ## Usage
 
@@ -235,15 +211,16 @@ coderg with ripgrep 16.0.0 on unchanged source trees. Each cell sums the
 median times of six file-list queries in milliseconds. Coderg used existing
 indexes with default refresh enabled. Initial indexing time is excluded.
 
-| Corpus | main (`bf85557`) | Default (`45806bd`) | Separator weights (`45806bd`) | rg |
+| Corpus | main (`bf85557`) | Unweighted separators (v5) | Current default (v7) | rg |
 | --- | ---: | ---: | ---: | ---: |
 | vLLM | 232.05 | 227.00 | 231.14 | 594.05 |
 | Chromium | 1,393.69 | 1,077.18 | 1,024.41 | 53,119.38 |
 
 All 12 queries returned the same file lists as rg. Timings varied with run
 order, especially on Chromium. In a [balanced rerun](docs/search-and-indexing.md#均衡轮换复测)
-rotating only the coderg builds, the default build took 1.7% less time on
-vLLM and 7.3% less on Chromium than the main branch baseline.
+rotating only the coderg builds, the v7 configuration took 2.3% less time on
+vLLM and 7.7% less on Chromium than the main branch baseline. Both v5 and v7
+columns use the query engine from `45806bd`.
 
 The [index-build memory optimization](docs/index-build-memory-optimization.md)
 explains the construction data structures and their measured memory savings.

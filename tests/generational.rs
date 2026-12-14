@@ -321,7 +321,7 @@ fn small_rebuild_includes_the_new_delta_and_resets_accumulated_bytes() {
         + fs::metadata(directory.join(&base.postings)).unwrap().len();
     assert!(bytes < LIMIT);
     // Valid encoded copies bring the cumulative delta size just below 8 MiB.
-    // Fully obsolete deltas still count toward the small-index rebuild budget.
+    // Fully obsolete deltas still count toward the rebuild budget for a small base.
     legacy_segments(root.path(), ((LIMIT - 1) / bytes + 1) as usize);
     let before = manifest(root.path());
     run(root.path(), &["search", "old_boundary_marker"]);

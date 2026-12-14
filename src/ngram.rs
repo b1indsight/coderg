@@ -5,9 +5,7 @@ use std::{
 };
 
 pub const MIN_GRAM: usize = 3;
-// Both profiles keep every trigram. Only longer sparse spans are restricted.
-const MIN_SPARSE: usize = if cfg!(feature = "small-index") { 6 } else { 4 };
-pub(crate) const MAX_GRAM: usize = if cfg!(feature = "small-index") { 8 } else { 24 };
+pub(crate) const MAX_GRAM: usize = 24;
 const HASH_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const HASH_PRIME: u64 = 0x1000_0000_01b3;
 const PAIR_TABLE_THRESHOLD: usize = 4096;
@@ -196,8 +194,7 @@ fn for_each_sparse_gram<'a>(bytes: &'a [u8], mut emit: impl FnMut(usize, &'a [u8
             hash_state = extend_hash(hash_state, bytes[start + len - 1]);
             let right_index = start + len - 2;
             let right = weight(right_index);
-            // Shorter spans still contribute interior weights and hash bytes.
-            if len >= MIN_SPARSE && left > max_inside && right > max_inside {
+            if left > max_inside && right > max_inside {
                 emit(
                     start,
                     &bytes[start..start + len],
@@ -228,18 +225,14 @@ fn pair_weight(pair: &[u8]) -> u64 {
 fn pair_weight_value(value: u16) -> u64 {
     let [left, right] = value.to_le_bytes();
     // Approximate pair frequency by assuming independent letters. Rarity is
-    // the primary ordering; the original hash breaks ties (including case
+    // the within-group ordering; the original hash breaks ties (including case
     // and pair order) without reversing the frequency preference.
     let rarity = COMMON_FREQUENCY * COMMON_FREQUENCY - byte_frequency(left) * byte_frequency(right);
     let tie_break = mix(u64::from(value) ^ 0x9e37_79b9_7f4a_7c15) & u64::from(u32::MAX);
     let weight = (u64::from(rarity) << 32) | tie_break;
     // Rarity fits in 28 bits. Use the free top bit to rank separator pairs
     // first while preserving the original ordering within each group.
-    if cfg!(feature = "separator-weights")
-        && left != b'_'
-        && right != b'_'
-        && (is_separator(left) || is_separator(right))
-    {
+    if left != b'_' && right != b'_' && (is_separator(left) || is_separator(right)) {
         weight | (1 << 63)
     } else {
         weight
@@ -256,7 +249,7 @@ fn byte_frequency(byte: u8) -> u32 {
         LETTER_FREQUENCIES[usize::from(lower - b'a')]
     } else {
         // Do not treat punctuation, digits, or individual UTF-8 bytes as rare
-        // letters. Nonletter-only pairs retain their hash-based ordering.
+        // letters. Separator priority is applied separately to whole pairs.
         COMMON_FREQUENCY
     }
 }
@@ -431,7 +424,7 @@ mod tests {
     }
 
     #[test]
-    fn gram_lengths_match_index_profile() {
+    fn gram_lengths_cover_three_through_twenty_four_bytes() {
         let mut state = 42u64;
         let bytes: Vec<u8> = (0..32768)
             .map(|_| {
@@ -443,12 +436,7 @@ mod tests {
         for_each_key_length(&bytes, |_, len| {
             lengths.insert(len);
         });
-        let expected = if cfg!(feature = "small-index") {
-            vec![3, 6, 7, 8]
-        } else {
-            (3..=24).collect()
-        };
-        assert_eq!(lengths.into_iter().collect::<Vec<_>>(), expected);
+        assert_eq!(lengths, (3..=24).collect());
     }
 
     #[test]
@@ -495,7 +483,7 @@ mod tests {
                     let sparse = weights[start + 1..right_index]
                         .iter()
                         .all(|&inside| weights[start] > inside && weights[right_index] > inside);
-                    if len == MIN_GRAM || (len >= MIN_SPARSE && sparse) {
+                    if len == MIN_GRAM || sparse {
                         let gram = &bytes[start..start + len];
                         expected.push((gram.to_vec(), hash(gram)));
                     }
@@ -550,10 +538,9 @@ mod tests {
 
     #[test]
     fn separator_boost_preserves_identifier_and_underscore_weights() {
-        let enabled = cfg!(feature = "separator-weights");
         for &byte in b" \t\r\n.,:;(){}[]<>=+-*/!&|#\"'" {
             for pair in [[byte, b'e'], [b'e', byte], [byte, b' ']] {
-                assert_eq!(pair_weight(&pair) > pair_weight(b"zz"), enabled);
+                assert!(pair_weight(&pair) > pair_weight(b"zz"));
             }
         }
         for byte in 0..=u8::MAX {
@@ -570,7 +557,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(feature = "small-index"))]
     fn separator_weights_shorten_cross_word_spans_but_keep_snake_case() {
         let longest = |bytes: &[u8]| {
             let mut max_len = 0;
@@ -578,14 +564,7 @@ mod tests {
             max_len
         };
         assert_eq!(longest(b"foo_bar"), 6);
-        assert_eq!(
-            longest(b"foo bar"),
-            if cfg!(feature = "separator-weights") {
-                4
-            } else {
-                6
-            }
-        );
+        assert_eq!(longest(b"foo bar"), 4);
     }
 
     #[test]
