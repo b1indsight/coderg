@@ -34,19 +34,17 @@ python3 -m venv .venv
   --force-device-scale-factor=2 --screenshot="$PWD/flow.png" "file://$PWD/flow.html"
 ```
 
-## Sparse N-gram 选键示例：从 `gather` 到两个查询键
+## Sparse N-gram 生成示例：`git log`
 
-![gather 的五个字节对权重从左到右排为 5、3、4、1、2。gath 和 ther 两端都比内部重，athe 不满足。](sparse.png)
+![git log 生成五个三元组和两个四字节片段 git␣、␣log。](sparse.png)
 
-**图注**　建索引时，`gat`、`ath`、`the`、`her` 四个三元组全部保留。对 4–24 字节的片段，首个和末个字节对的权重都必须严格大于所有内部字节对的权重。图中 1–5 是这五个字节对按 [v7 权重](../letter-frequency-weights.md)从低到高的排名。
+**图注**　`␣` 表示一个 ASCII 空格。图中 1–6 是六个相邻字节对按 [v7 权重](../letter-frequency-weights.md)从低到高的排名。含空格的 `t␣` 和 `␣l` 分别排在 5 和 6。
 
-以 `gath` 为例，两端的 `ga`（5）和 `th`（4）都比内部的 `at`（3）重。`athe` 的内部字节对 `th` 反而最重，所以舍弃。更长的 `gathe`、`ather` 和 `gather` 都包含内部的 `th`，且至少一端比它轻。因此在四个三元组之外，只有 `gath` 和 `ther` 进入索引。
-
-固定字符串查询 `gather` 时，[查询规划](../../src/ngram.rs)优先选取最长片段，再补齐未覆盖的三元组位置。这里两个片段在 `th` 处重叠，覆盖了四个三元组位置，只需用图中的两个 32 位哈希键查倒排表。
+[生成片段](../../src/ngram.rs)时保留全部五个三元组。对于 4–24 字节的片段，首个和末个字节对的权重都必须严格高于所有内部字节对。`git␣` 两端的 4 和 5 都高于内部的 1，`␣log` 两端的 6 和 3 都高于内部的 2。其余长片段都有一个含空格的字节对落在内部，权重高于至少一端。因此共生成七个片段。
 
 [浏览器预览](sparse.html) · [可编辑 SVG](sparse.svg) · [双倍分辨率 PNG](sparse.png)
 
-导出时沿用上方 Chrome 命令，将 `flow.html` 和 `flow.png` 换成 `sparse.html` 和 `sparse.png`，窗口尺寸改为 `--window-size=840,480`。
+导出时沿用上方 Chrome 命令，将 `flow.html` 和 `flow.png` 换成 `sparse.html` 和 `sparse.png`，窗口尺寸改为 `--window-size=840,428`。
 
 ## 倒排索引示例：查找 `gather`
 

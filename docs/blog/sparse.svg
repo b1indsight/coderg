@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="840" height="480" viewBox="0 0 840 480" role="img" aria-labelledby="title desc" lang="zh-CN">
-  <title id="title">从 gather 选出两个 Sparse N-gram 查询键</title>
-  <desc id="desc">五个相邻字节对的相对权重为 5、3、4、1、2。gath 和 ther 两端的权重都高于内部，athe 不满足。两个入选片段覆盖全部四个三元组。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="428" viewBox="0 0 840 428" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">从 git log 生成 Sparse N-gram</title>
+  <desc id="desc">空格两侧的字节对权重最高。除了五个三元组，另有两个四字节片段满足条件，分别是末尾带空格的 git 和开头带空格的 log。</desc>
   <defs>
     <style>
       text { font: 17px "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; fill: #2f343b; text-anchor: middle }
@@ -11,73 +11,93 @@
       .letter { font: bold 23px Menlo, Consolas, monospace }
       .blue { fill: #386483 }
       .brown { fill: #895735 }
-      .pair { fill: #f2f4f6; stroke: #d0d8df }
+      .pair { fill: inherit; stroke: inherit }
       .guide { fill: none; stroke: #a6b3bf; stroke-width: 1.3 }
     </style>
     <g id="pair">
-      <path class="guide" d="M-49 -28 -19 -10M49 -28 19 -10"/>
+      <path class="guide" d="M-39 -28 -14 -10M39 -28 14 -10"/>
       <rect class="pair" x="-42" y="-12" width="84" height="36" rx="5"/>
     </g>
   </defs>
-  <rect width="840" height="480" fill="white"/>
+  <rect width="840" height="428" fill="white"/>
   <text class="heading" x="22" y="29">①　比较相邻字节对的权重</text>
-  <text class="small" x="816" y="29" style="text-anchor:end">本例按权重从低到高标为 1–5</text>
+  <text class="small" x="816" y="29" style="text-anchor:end">␣ 表示一个空格　·　权重从低到高排为 1–6</text>
   <g id="input">
-    <text class="code" x="83" y="71">gather</text>
-    <g>
-      <text class="letter" x="186" y="71">g</text>
-      <text class="letter" x="306" y="71">a</text>
-      <text class="letter" x="426" y="71">t</text>
-      <text class="letter" x="546" y="71">h</text>
-      <text class="letter" x="666" y="71">e</text>
-      <text class="letter" x="786" y="71">r</text>
-    </g>
+    <text class="key" x="83" y="71">git log</text>
     <text class="small" x="83" y="119">字节对与权重</text>
+    <text class="letter" x="186" y="71">g</text>
+    <text class="letter" x="286" y="71">i</text>
+    <text class="letter" x="386" y="71">t</text>
+    <text class="letter brown" x="486" y="71">␣</text>
+    <text class="letter" x="586" y="71">l</text>
+    <text class="letter" x="686" y="71">o</text>
+    <text class="letter" x="786" y="71">g</text>
     <g transform="translate(0 107)">
-      <use href="#pair" x="246"/><use href="#pair" x="366"/><use href="#pair" x="486"/>
-      <use href="#pair" x="606"/><use href="#pair" x="726"/>
-      <text class="code" x="246" y="12">ga 5</text>
-      <text class="code" x="366" y="12">at 3</text>
-      <text class="code" x="486" y="12">th 4</text>
-      <text class="code" x="606" y="12">he 1</text>
-      <text class="code" x="726" y="12">er 2</text>
+      <use href="#pair" x="236" fill="#f2f4f6" stroke="#d0d8df"/>
+      <text class="code" x="236" y="12">gi 4</text>
+      <use href="#pair" x="336" fill="#f2f4f6" stroke="#d0d8df"/>
+      <text class="code" x="336" y="12">it 1</text>
+      <use href="#pair" x="436" fill="#f1e3d6" stroke="#c9ae96"/>
+      <text class="code brown" x="436" y="12">t␣ 5</text>
+      <use href="#pair" x="536" fill="#f1e3d6" stroke="#c9ae96"/>
+      <text class="code brown" x="536" y="12">␣l 6</text>
+      <use href="#pair" x="636" fill="#f2f4f6" stroke="#d0d8df"/>
+      <text class="code" x="636" y="12">lo 2</text>
+      <use href="#pair" x="736" fill="#f2f4f6" stroke="#d0d8df"/>
+      <text class="code" x="736" y="12">og 3</text>
     </g>
   </g>
-  <text class="heading" x="22" y="174">②　筛选四字节片段</text>
-  <text class="small" x="816" y="174" style="text-anchor:end">两端的权重都要严格大于内部权重</text>
-  <g id="spans">
-    <rect x="186" y="191" width="360" height="38" rx="6" fill="#dfeaf3"/>
-    <text class="key blue" x="57" y="216">gath</text>
-    <text class="blue" x="126" y="216">保留</text>
-    <text class="key blue" x="246" y="216">5</text>
-    <text class="code" x="306" y="216">&gt;</text>
-    <text class="code" x="366" y="216">3</text>
-    <text class="code" x="426" y="216">&lt;</text>
-    <text class="key blue" x="486" y="216">4</text>
-    <rect x="306" y="237" width="360" height="38" rx="6" fill="#f0f2f4"/>
-    <text class="code" x="57" y="262">athe</text>
-    <text class="small" x="126" y="262">舍弃</text>
-    <text class="code" x="366" y="262">3</text>
-    <text class="code" x="426" y="262">&lt;</text>
-    <text class="key" x="486" y="262">4</text>
-    <text class="code" x="546" y="262">&gt;</text>
-    <text class="code" x="606" y="262">1</text>
-    <rect x="426" y="283" width="360" height="38" rx="6" fill="#f1e3d6"/>
-    <text class="key brown" x="57" y="308">ther</text>
-    <text class="brown" x="126" y="308">保留</text>
-    <text class="key brown" x="486" y="308">4</text>
-    <text class="code" x="546" y="308">&gt;</text>
-    <text class="code" x="606" y="308">1</text>
-    <text class="code" x="666" y="308">&lt;</text>
-    <text class="key brown" x="726" y="308">2</text>
+  <text class="heading" x="22" y="174">②　生成 Sparse N-gram</text>
+  <text class="small" x="816" y="174" style="text-anchor:end">长片段的两端权重都要严格高于内部所有权重</text>
+  <g id="trigrams">
+    <text class="small" x="83" y="216">全部三元组</text>
+    <text class="code" x="286" y="216">git</text>
+    <text class="code" x="386" y="216">it␣</text>
+    <text class="code" x="486" y="216">t␣l</text>
+    <text class="code" x="586" y="216">␣lo</text>
+    <text class="code" x="686" y="216">log</text>
   </g>
-  <text class="heading" x="22" y="364">③　用两个查询键覆盖全部三元组</text>
-  <g id="coverage">
-    <rect x="22" y="381" width="389" height="85" rx="6" fill="#edf3f8"/>
-    <text x="216" y="413"><tspan class="key blue">gath</tspan>　覆盖　<tspan class="code">gat</tspan> 和 <tspan class="code">ath</tspan></text>
-    <text class="small" x="216" y="447">索引键　<tspan class="code blue">0xb5f4fc50</tspan></text>
-    <rect x="429" y="381" width="389" height="85" rx="6" fill="#faf2ea"/>
-    <text x="624" y="413"><tspan class="key brown">ther</tspan>　覆盖　<tspan class="code">the</tspan> 和 <tspan class="code">her</tspan></text>
-    <text class="small" x="624" y="447">索引键　<tspan class="code brown">0x0fec4af5</tspan></text>
+  <path stroke="#d0d8df" d="M22 233H818"/>
+  <g id="four-byte-spans">
+    <g transform="translate(0 260)">
+      <rect x="186" y="-19" width="300" height="38" rx="6" fill="#dfeaf3"/>
+      <text class="key blue" x="57" y="6">git␣</text>
+      <text class="blue" x="126" y="6">保留</text>
+      <text class="key blue" x="236" y="6">4</text>
+      <text class="code" x="286" y="6">&gt;</text>
+      <text class="code" x="336" y="6">1</text>
+      <text class="code" x="386" y="6">&lt;</text>
+      <text class="key blue" x="436" y="6">5</text>
+    </g>
+    <g transform="translate(0 305)">
+      <rect x="286" y="-19" width="300" height="38" rx="6" fill="#f0f2f4"/>
+      <text class="code" x="57" y="6">it␣l</text>
+      <text class="small" x="126" y="6">舍弃</text>
+      <text class="code" x="336" y="6">1</text>
+      <text class="code" x="386" y="6">&lt;</text>
+      <text class="code" x="436" y="6">5</text>
+      <text class="code" x="486" y="6">&lt;</text>
+      <text class="code" x="536" y="6">6</text>
+    </g>
+    <g transform="translate(0 350)">
+      <rect x="386" y="-19" width="300" height="38" rx="6" fill="#f0f2f4"/>
+      <text class="code" x="57" y="6">t␣lo</text>
+      <text class="small" x="126" y="6">舍弃</text>
+      <text class="code" x="436" y="6">5</text>
+      <text class="code" x="486" y="6">&lt;</text>
+      <text class="code" x="536" y="6">6</text>
+      <text class="code" x="586" y="6">&gt;</text>
+      <text class="code" x="636" y="6">2</text>
+    </g>
+    <g transform="translate(0 395)">
+      <rect x="486" y="-19" width="300" height="38" rx="6" fill="#dfeaf3"/>
+      <text class="key blue" x="57" y="6">␣log</text>
+      <text class="blue" x="126" y="6">保留</text>
+      <text class="key blue" x="536" y="6">6</text>
+      <text class="code" x="586" y="6">&gt;</text>
+      <text class="code" x="636" y="6">2</text>
+      <text class="code" x="686" y="6">&lt;</text>
+      <text class="key blue" x="736" y="6">3</text>
+    </g>
   </g>
 </svg>

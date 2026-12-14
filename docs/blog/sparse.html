@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sparse N-gram 选键示例</title>
+<title>Sparse N-gram 生成示例</title>
 <style>
   body { margin: auto; max-width: 840px; color: #505d6b; font: 16px/1.65 sans-serif }
   img { display: block; width: 100% }
@@ -10,7 +10,7 @@
   figcaption { margin: 12px 4% }
 </style>
 <figure>
-  <img src="sparse.svg" alt="gather 的四个三元组全部入索引，两个较长片段 gath 和 ther 通过权重筛选，查询时只需使用这两个键。">
-  <figcaption>建索引时保留所有三元组。对 4–24 字节的片段，首个和末个字节对的权重都必须高于所有内部字节对。gather 只有 gath 和 ther 两个长片段符合条件，查询时它们恰好覆盖所有三元组位置。</figcaption>
+  <img src="sparse.svg" alt="git log 生成五个三元组和两个四字节片段 git␣、␣log。">
+  <figcaption>空格两侧的字节对权重最高。除全部五个三元组外，只有 <code>git␣</code> 和 <code>␣log</code> 满足两端权重都高于内部的条件。长度达到五个字节时，至少有一个含空格的字节对落在内部，权重高于至少一端。</figcaption>
 </figure>
 </html>
