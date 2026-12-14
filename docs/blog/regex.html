@@ -10,7 +10,7 @@
   figcaption { margin: 12px 4% }
 </style>
 <figure>
-  <img src="regex.svg" alt="GET.*200 先用索引将四个文件筛到两个，再逐行验证，只有 a.txt 命中。">
-  <figcaption>这四个文件各有一行。<code>.*</code> 允许 GET 和 200 之间出现零个或多个字符。索引筛掉两个文件后，只需对剩下的两个文件运行正则。</figcaption>
+  <img src="regex.svg" alt="open 和 file 各自的三元组倒排表求交后，再将两组文件求交，得到 a.py 和 b.py。">
+  <figcaption>字母代表同名的 Python 文件。图中按词分组说明交集关系。实际查询会合并四个键，在每个索引段内求交。文件级求交不检查顺序，最后再用正则逐行验证。</figcaption>
 </figure>
 </html>

@@ -46,14 +46,16 @@ python3 -m venv .venv
 
 导出时沿用上方 Chrome 命令，将 `flow.html` 和 `flow.png` 换成 `inverted.html` 和 `inverted.png`，窗口尺寸改为 `--window-size=840,430`。
 
-## 正则优化示例：先筛文件，再验证顺序
+## 正则优化示例：两个词的候选文件如何求交
 
-![GET.*200 从四个文件中筛出 a.txt 和 b.txt，只有 a.txt 中的 GET 出现在 200 之前。](regex.png)
+![open 的两张三元组倒排表求交得到 a、b、c，file 得到 a、b、d。两组候选的交集为 a、b，只有 a.py 通过正则验证。](regex.png)
 
-**图注**　运行 `coderg search 'GET.*200'` 时，`.*` 允许两个固定片段之间出现零个或多个字符。索引先对 `GET` 和 `200` 的倒排表求交集。四个单行文件中，只需对两个候选文件运行正则。`b.txt` 中的 `200` 在 `GET` 之前，因此只有 `a.txt` 命中。
+**图注**　查询 `open.*file` 时，`open` 选出 `ope` 和 `pen`，`file` 选出 `fil` 和 `ile`。按词分别求交，再对两组候选文件求交，得到 `a.py` 和 `b.py`。文件级的交集无法判断片段的位置。逐行验证时，只有 `a.py` 中的 `open` 出现在同一行的 `file` 之前。
 
-图中数字是示例文件数。参见[正则字面量提取](../../src/query.rs)和[候选文件筛选与逐行验证](../../src/search.rs)。
+图中字母代表同名的 Python 文件。五个文件各有一行，依次为 `open(file)`、`file.open()`、`open(filter)`、`append(file)` 和 `scope(miles)`。
+
+图中两层交集表示逻辑关系。这个例子恰好选中四个三元组，其他词也可能选中[更长的稀疏 N-gram](../../src/ngram.rs)。实际执行时，coderg 将[两个必需字面量](../../src/query.rs)的[查询键合并去重](../../src/search.rs)，在[每个索引段内分批求交](../../src/index.rs)，无需先生成两个独立的文件集合。
 
 [浏览器预览](regex.html) · [可编辑 SVG](regex.svg) · [双倍分辨率 PNG](regex.png)
 
-导出时沿用上方 Chrome 命令，将 `flow.html` 和 `flow.png` 换成 `regex.html` 和 `regex.png`，窗口尺寸改为 `--window-size=840,350`。
+导出时沿用上方 Chrome 命令，将 `flow.html` 和 `flow.png` 换成 `regex.html` 和 `regex.png`，窗口尺寸改为 `--window-size=840,428`。

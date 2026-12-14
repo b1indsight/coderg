@@ -1,69 +1,60 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="840" height="350" viewBox="0 0 840 350" role="img" aria-labelledby="title desc" lang="zh-CN">
-  <title id="title">正则 GET.*200 如何利用索引减少原文匹配</title>
-  <desc id="desc">四个文件中，只有 a.txt 和 b.txt 同时包含 GET 和 200。逐行验证时，b.txt 的片段顺序相反，只有 a.txt 命中。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="428" viewBox="0 0 840 428" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">open.*file 的两层逻辑求交</title>
+  <desc id="desc">ope 与 pen 的倒排表交集为 a、b、c，fil 与 ile 的交集为 a、b、d。两组候选文件再求交集得到 a 和 b。只有 a.py 的原文满足正则。</desc>
   <defs>
     <style>
-      text { font: 17px "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; fill: #2f343b }
+      text { font: 17px "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; fill: #2f343b; text-anchor: middle }
       .code { font: 18px Menlo, Consolas, monospace }
-      .pattern { font: 24px Menlo, Consolas, monospace }
-      .get { fill: #376586; font-weight: bold }
-      .status { fill: #925f40; font-weight: bold }
-      .label { font-size: 15px; fill: #5b6470 }
-      .stage { font-weight: 600; fill: #426784 }
-      .muted { fill: #626e7b }
-      .candidate { fill: #e5edf5 }
-      .hit { fill: #e2ecdf }
-      .skip { fill: #f1f3f5 }
-      .arrow { stroke: #5b6470; stroke-width: 1.5; marker-end: url(#tip) }
+      .word { font: bold 21px Menlo, Consolas, monospace }
+      .blue { fill: #386483 }
+      .brown { fill: #895735 }
+      .label { font-size: 15px; fill: #525e6c }
+      .link { stroke: #5b6470; stroke-width: 1.5; fill: none; marker-end: url(#arrow) }
     </style>
-    <marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
       <path fill="#5b6470" d="M0 0 10 5 0 10Z"/>
     </marker>
+    <g id="labels">
+      <text class="label" x="64" y="55">三元组</text>
+      <text class="label" x="250" y="55">文件集合</text>
+      <text class="code" x="122" y="90">→</text>
+      <text class="code" x="122" y="127">→</text>
+      <text x="85" y="177">词内交集</text>
+    </g>
   </defs>
-  <rect width="840" height="350" fill="white"/>
-  <g id="stages" text-anchor="middle">
-    <text class="stage" x="147" y="29">输入正则</text>
-    <text class="pattern" x="147" y="65"><tspan class="get">GET</tspan>.*<tspan class="status">200</tspan></text>
-    <path class="arrow" d="M252 46H305"/>
-    <text class="stage" x="415" y="29">索引初筛</text>
-    <text x="415" y="63">同时包含 <tspan class="code get">GET</tspan> 和 <tspan class="code status">200</tspan></text>
-    <path class="arrow" d="M528 46H581"/>
-    <text class="stage" x="704" y="29">正则验证</text>
-    <text x="704" y="63">同一行先有 <tspan class="code get">GET</tspan>，后有 <tspan class="code status">200</tspan></text>
+  <rect width="840" height="428" fill="white"/>
+  <text x="420" y="29">正则查询　<tspan class="word blue">open</tspan><tspan class="word">.*</tspan><tspan class="word brown">file</tspan></text>
+  <g transform="translate(16 48)">
+    <rect width="386" height="195" rx="8" fill="#f3f7fa" stroke="#a4b9cb"/>
+    <rect y="145" width="386" height="50" rx="8" fill="#dfeaf3"/>
+    <text class="word blue" x="193" y="28">open</text>
+    <use href="#labels"/>
+    <text class="code blue" x="64" y="90">ope</text>
+    <text class="code blue" x="64" y="127">pen</text>
+    <text class="code" x="250" y="90">{a, b, c, e}</text>
+    <text class="code" x="250" y="127">{a, b, c, d}</text>
+    <text class="code blue" x="250" y="177">{a, b, c}</text>
   </g>
-  <path stroke="#cbd3dc" d="M18 89H822M18 131H822M18 186H278M18 240H822M18 294H278"/>
-  <g>
-    <text class="label" x="21" y="117">文件</text>
-    <text class="label" x="106" y="117">原文示例</text>
-    <text class="label" x="415" y="117" text-anchor="middle">2 个候选文件</text>
-    <text class="label" x="704" y="117" text-anchor="middle">1 个命中文件</text>
+  <g transform="translate(438 48)">
+    <rect width="386" height="195" rx="8" fill="#fbf7f3" stroke="#c9ae96"/>
+    <rect y="145" width="386" height="50" rx="8" fill="#f1e3d6"/>
+    <text class="word brown" x="193" y="28">file</text>
+    <use href="#labels"/>
+    <text class="code brown" x="64" y="90">fil</text>
+    <text class="code brown" x="64" y="127">ile</text>
+    <text class="code" x="250" y="90">{a, b, c, d}</text>
+    <text class="code" x="250" y="127">{a, b, d, e}</text>
+    <text class="code brown" x="250" y="177">{a, b, d}</text>
   </g>
-  <g id="files">
-    <text class="code" x="21" y="166">a.txt</text>
-    <text class="code" x="106" y="166"><tspan class="get">GET</tspan> /api <tspan class="status">200</tspan></text>
-    <text class="code" x="21" y="220">b.txt</text>
-    <text class="code" x="106" y="220"><tspan class="status">200</tspan> <tspan class="get">GET</tspan> /api</text>
-    <text class="code" x="21" y="274">c.txt</text>
-    <text class="code" x="106" y="274"><tspan class="get">GET</tspan> /api 404</text>
-    <text class="code" x="21" y="328">d.txt</text>
-    <text class="code" x="106" y="328">POST /api <tspan class="status">200</tspan></text>
-  </g>
-  <g id="filter" text-anchor="middle">
-    <rect class="candidate" x="307" y="140" width="216" height="40" rx="5"/>
-    <rect class="candidate" x="307" y="194" width="216" height="40" rx="5"/>
-    <text x="415" y="166">保留</text>
-    <text x="415" y="220">保留</text>
-    <path class="arrow" d="M534 160H577"/>
-    <path class="arrow" d="M534 214H577"/>
-    <text class="muted" x="415" y="274">缺少 <tspan class="code status">200</tspan></text>
-    <text class="muted" x="415" y="328">缺少 <tspan class="code get">GET</tspan></text>
-  </g>
-  <g id="verification" text-anchor="middle">
-    <rect class="hit" x="587" y="140" width="235" height="40" rx="5"/>
-    <text x="704" y="166">命中</text>
-    <rect class="skip" x="587" y="194" width="235" height="40" rx="5"/>
-    <text x="704" y="220">排除，顺序相反</text>
-    <rect class="skip" x="587" y="248" width="235" height="94" rx="5"/>
-    <text class="muted" x="704" y="301">跳过正则验证</text>
-  </g>
+  <path class="link" d="M209 244V293H267"/>
+  <path class="link" d="M631 244V293H573"/>
+  <rect x="269" y="270" width="302" height="46" rx="6" fill="#e3ecdf" stroke="#91a58a"/>
+  <text x="420" y="299">两词求交　候选文件 <tspan class="code">{a, b}</tspan></text>
+  <text class="label" x="420" y="347">逐行验证正则</text>
+  <path class="link" d="M336 317V340H209V362"/>
+  <path class="link" d="M504 317V340H631V362"/>
+  <rect x="16" y="364" width="386" height="50" rx="6" fill="#e3ecdf"/>
+  <text x="209" y="395"><tspan class="code">a.py　open(file)</tspan>　命中</text>
+  <rect x="438" y="364" width="386" height="50" rx="6" fill="#f0f2f4"/>
+  <text x="631" y="395"><tspan class="code">b.py　file.open()</tspan>　顺序相反，排除</text>
 </svg>
