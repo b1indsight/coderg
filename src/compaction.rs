@@ -229,7 +229,7 @@ pub fn merge(
     Ok(summary)
 }
 
-/// Finish explicit small-index compaction with one segment, even for legacy
+/// Finish explicit compaction of a small base with one segment, even for legacy
 /// manifests exceeding the cursor limit. Intermediate outputs stay unpublished.
 pub fn merge_to_base(
     directory: &Path,

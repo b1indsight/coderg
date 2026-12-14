@@ -154,6 +154,11 @@ fn compact_hash(hash: u64) -> GramHash {
     hash as u32 ^ (hash >> 32) as u32
 }
 
+#[cfg(test)]
+pub(crate) fn for_each_key_length(bytes: &[u8], mut emit: impl FnMut(GramHash, usize)) {
+    for_each_sparse_gram(bytes, |_, gram, hash| emit(compact_hash(hash), gram.len()));
+}
+
 fn for_each_sparse_gram<'a>(bytes: &'a [u8], mut emit: impl FnMut(usize, &'a [u8], u64)) {
     if bytes.len() < MIN_GRAM {
         return;
@@ -220,11 +225,22 @@ fn pair_weight(pair: &[u8]) -> u64 {
 fn pair_weight_value(value: u16) -> u64 {
     let [left, right] = value.to_le_bytes();
     // Approximate pair frequency by assuming independent letters. Rarity is
-    // the primary ordering; the original hash breaks ties (including case
+    // the within-group ordering; the original hash breaks ties (including case
     // and pair order) without reversing the frequency preference.
     let rarity = COMMON_FREQUENCY * COMMON_FREQUENCY - byte_frequency(left) * byte_frequency(right);
     let tie_break = mix(u64::from(value) ^ 0x9e37_79b9_7f4a_7c15) & u64::from(u32::MAX);
-    (u64::from(rarity) << 32) | tie_break
+    let weight = (u64::from(rarity) << 32) | tie_break;
+    // Rarity fits in 28 bits. Use the free top bit to rank separator pairs
+    // first while preserving the original ordering within each group.
+    if left != b'_' && right != b'_' && (is_separator(left) || is_separator(right)) {
+        weight | (1 << 63)
+    } else {
+        weight
+    }
+}
+
+fn is_separator(byte: u8) -> bool {
+    byte.is_ascii_whitespace() || byte.is_ascii_punctuation()
 }
 
 fn byte_frequency(byte: u8) -> u32 {
@@ -233,7 +249,7 @@ fn byte_frequency(byte: u8) -> u32 {
         LETTER_FREQUENCIES[usize::from(lower - b'a')]
     } else {
         // Do not treat punctuation, digits, or individual UTF-8 bytes as rare
-        // letters. Nonletter-only pairs retain their hash-based ordering.
+        // letters. Separator priority is applied separately to whole pairs.
         COMMON_FREQUENCY
     }
 }
@@ -408,6 +424,39 @@ mod tests {
     }
 
     #[test]
+    fn gram_lengths_cover_three_through_twenty_four_bytes() {
+        let mut state = 42u64;
+        let bytes: Vec<u8> = (0..32768)
+            .map(|_| {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                (state >> 32) as u8
+            })
+            .collect();
+        let mut lengths = std::collections::BTreeSet::new();
+        for_each_key_length(&bytes, |_, len| {
+            lengths.insert(len);
+        });
+        assert_eq!(lengths, (3..=24).collect());
+    }
+
+    #[test]
+    fn sparse_emissions_are_linear_even_before_deduplication() {
+        // Crossing spans (a,c) and (b,d) with a < b < c < d would require
+        // both w(b) < w(c) and w(c) < w(b). Noncrossing edges on n-1
+        // bigram positions number at most 2(n-1)-3, including all trigrams.
+        for bytes in [
+            b"abc".as_slice(),
+            b"MAX_FILE_SIZE",
+            &[b'a'; 4096],
+            &b"abcdefghijklmnopqrstuvwxyz0123456789".repeat(128),
+        ] {
+            let mut emitted = 0;
+            for_each_key_length(bytes, |_, _| emitted += 1);
+            assert!((bytes.len() - 2..=2 * bytes.len() - 5).contains(&emitted));
+        }
+    }
+
+    #[test]
     fn incremental_maximum_preserves_sparse_selection() {
         let long: Vec<u8> = (0..PAIR_TABLE_THRESHOLD + MAX_GRAM)
             .map(|i| (i * 73 + i / 256) as u8)
@@ -467,7 +516,7 @@ mod tests {
     }
 
     #[test]
-    fn frequency_prior_folds_ascii_case_and_does_not_boost_nonletters() {
+    fn frequency_prior_folds_ascii_case_and_preserves_nonletter_frequencies() {
         for letter in b'a'..=b'z' {
             assert_eq!(
                 byte_frequency(letter),
@@ -480,11 +529,42 @@ mod tests {
         }
         for byte in 0..=u8::MAX {
             if !byte.is_ascii_alphabetic() {
-                assert_eq!(pair_weight(&[byte, b'_']) >> 32, 0);
+                assert_eq!(byte_frequency(byte), COMMON_FREQUENCY);
             }
         }
         assert!(pair_weight(b"qz") > pair_weight(b"th"));
         assert!(pair_weight(b"th") > pair_weight(b"ee"));
+    }
+
+    #[test]
+    fn separator_boost_preserves_identifier_and_underscore_weights() {
+        for &byte in b" \t\r\n.,:;(){}[]<>=+-*/!&|#\"'" {
+            for pair in [[byte, b'e'], [b'e', byte], [byte, b' ']] {
+                assert!(pair_weight(&pair) > pair_weight(b"zz"));
+            }
+        }
+        for byte in 0..=u8::MAX {
+            for pair in [[byte, b'_'], [b'_', byte]] {
+                let value = u16::from_le_bytes(pair);
+                let rarity = COMMON_FREQUENCY * (COMMON_FREQUENCY - byte_frequency(byte));
+                let tie = mix(u64::from(value) ^ 0x9e37_79b9_7f4a_7c15) & u64::from(u32::MAX);
+                assert_eq!(pair_weight(&pair), (u64::from(rarity) << 32) | tie);
+            }
+        }
+        for pair in [b"aa", b"0z", b"Z8", b"99", b"\xc3\xa9"] {
+            assert_eq!(pair_weight(pair) >> 63, 0);
+        }
+    }
+
+    #[test]
+    fn separator_weights_shorten_cross_word_spans_but_keep_snake_case() {
+        let longest = |bytes: &[u8]| {
+            let mut max_len = 0;
+            for_each_sparse_gram(bytes, |_, gram, _| max_len = max_len.max(gram.len()));
+            max_len
+        };
+        assert_eq!(longest(b"foo_bar"), 6);
+        assert_eq!(longest(b"foo bar"), 4);
     }
 
     #[test]
