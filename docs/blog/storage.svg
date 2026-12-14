@@ -1,75 +1,90 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="840" height="496" viewBox="0 0 840 496" role="img" aria-labelledby="title desc" lang="zh-CN">
-  <title id="title">coderg 默认索引目录的文件结构</title>
-  <desc id="desc">.coderg-index 根目录下有活动清单、段目录、Git 快照目录、读写锁和可选的 macOS 事件游标。每个不可变段由同名的 lookup 和 postings 文件组成。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="502" viewBox="0 0 840 502" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">查询 jpg 时，三个索引文件如何配合</title>
+  <desc id="desc">从 manifest.bin 选择段 S，按 jpg 的哈希键查 S.lookup，从 S.postings 偏移 8 读取三个字节。解码得到文件 ID 1、4、5，回到清单找到 b.txt、e.txt 和 f.txt。</desc>
   <defs>
     <style>
-      text { font: 17px "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; fill: #2f343b }
-      .path { font: 17px Menlo, Consolas, monospace }
-      .dir { font: bold 18px Menlo, Consolas, monospace }
-      .blue { fill: #386483 }
-      .brown { fill: #895735 }
-      .muted { fill: #525e6c }
-      .tree { stroke: #91a0ac; stroke-width: 1.4; fill: none; stroke-linejoin: round }
-      .icon { stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; fill: white }
+      text { font: 16px "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; fill: #303841; text-anchor: middle }
+      .code { font: 17px Menlo, Consolas, monospace }
+      .file { font: bold 18px Menlo, Consolas, monospace; fill: #386483 }
+      .note { font-size: 15px; fill: #525e6c }
+      .selected { fill: #f6e7d7 }
+      .hit { font-weight: bold; fill: #85502e }
+      .panel { fill: white; stroke: #a4b9cb }
+      .header { fill: #e7eef5 }
+      .rule { stroke: #d6dfe7; fill: none }
+      .link { fill: none; stroke: #5b6470; stroke-width: 1.7; marker-end: url(#arrow) }
     </style>
-    <g id="folder" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
-      <path d="M-11 8V-8H-3L0-5H11V8Z" fill="currentColor" fill-opacity=".14"/>
-      <path d="M-11-3H11"/>
-    </g>
-    <g id="file" class="icon">
-      <path d="M-7-9H2L7-4V9H-7Z M2-9V-4H7"/>
-      <path d="M-4 0H4M-4 4H2"/>
-    </g>
-    <g id="lock" class="icon">
-      <path d="M-5-1V-4A5 5 0 0 1 5-4V-1"/>
-      <rect x="-8" y="-1" width="16" height="10" rx="2"/>
-      <path d="M0 2V6"/>
-    </g>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path fill="#5b6470" d="M0 0 10 5 0 10Z"/>
+    </marker>
   </defs>
-  <rect width="840" height="496" fill="white"/>
-  <rect x="52" y="99" width="770" height="124" rx="8" fill="#edf3f8"/>
-  <rect x="52" y="235" width="770" height="124" rx="8" fill="#faf2ea"/>
-  <path class="tree" d="M30 47V467H56 M30 77H56 M30 121H56 M30 257H56 M30 383H56 M30 425H56
-                         M74 136V201H101 M74 161H101 M74 272V337H101 M74 297H101"/>
-  <g color="#526c80">
-    <use href="#folder" x="30" y="29"/>
-    <text class="dir" x="55" y="35">.coderg-index/</text>
-    <text class="muted" x="402" y="35">搜索根目录下的默认索引目录</text>
-    <use href="#file" x="74" y="77"/>
-    <text class="path" x="99" y="83">manifest.bin</text>
-    <text x="402" y="83">当前清单，记录文件路径、元数据和有效段</text>
+  <rect width="840" height="502" fill="white"/>
+  <g id="manifest">
+    <rect class="panel" x="16" y="14" width="258" height="474" rx="8"/>
+    <rect class="header" x="17" y="15" width="256" height="44" rx="7"/>
+    <text class="file" x="145" y="43">manifest.bin</text>
+    <text x="82" y="87">索引版本</text>
+    <text class="code" x="207" y="87">7</text>
+    <text x="82" y="119">有效段</text>
+    <text class="code" x="207" y="119">S</text>
+    <text class="code" x="145" y="153">S.lookup</text>
+    <text class="code" x="145" y="179">S.postings</text>
+    <path class="rule" d="M17 200H273M17 242H273"/>
+    <text class="note" x="82" y="227">文件 ID</text>
+    <text class="note" x="192" y="227">相对路径</text>
+    <rect class="selected" x="26" y="286" width="238" height="36" rx="4"/>
+    <rect class="selected" x="26" y="403" width="238" height="75" rx="4"/>
+    <text class="code" x="82" y="271">0</text><text class="code" x="192" y="271">a.txt</text>
+    <text class="code hit" x="82" y="310">1</text><text class="code hit" x="192" y="310">b.txt</text>
+    <text class="code" x="82" y="349">2</text><text class="code" x="192" y="349">c.txt</text>
+    <text class="code" x="82" y="388">3</text><text class="code" x="192" y="388">d.txt</text>
+    <text class="code hit" x="82" y="427">4</text><text class="code hit" x="192" y="427">e.txt</text>
+    <text class="code hit" x="82" y="466">5</text><text class="code hit" x="192" y="466">f.txt</text>
   </g>
-  <g color="#527692">
-    <use href="#folder" x="74" y="121"/>
-    <text class="dir blue" x="99" y="127">segments/</text>
-    <text class="blue" x="402" y="127">不可变索引段，每个段 ID 对应两个文件</text>
-    <use href="#file" x="118" y="161"/>
-    <text class="path" x="142" y="167"><tspan class="blue">&lt;id&gt;</tspan>.lookup</text>
-    <text x="402" y="167">按哈希键定位倒排表，单个文件 ID 可内联</text>
-    <use href="#file" x="118" y="201"/>
-    <text class="path" x="142" y="207"><tspan class="blue">&lt;id&gt;</tspan>.postings</text>
-    <text x="402" y="207">存放压缩后的文件 ID 列表</text>
+  <g id="lookup">
+    <rect class="panel" x="394" y="14" width="430" height="224" rx="8"/>
+    <rect class="header" x="395" y="15" width="428" height="44" rx="7"/>
+    <text class="file" x="478" y="43">S.lookup</text>
+    <text x="688" y="43">②　按哈希键查找</text>
+    <text x="609" y="87">查询 <tspan class="code hit">jpg</tspan>　→　<tspan class="code hit">0x38f52fe7</tspan></text>
+    <path class="rule" d="M395 102H823"/>
+    <text class="note" x="487" y="125">哈希键</text>
+    <text class="note" x="638" y="125">偏移（计算所得）</text>
+    <text class="note" x="756" y="125">字节数</text>
+    <rect class="selected" x="404" y="134" width="410" height="32" rx="4"/>
+    <text class="code hit" x="487" y="156">0x38f52fe7</text>
+    <text class="code hit" x="638" y="156">8</text>
+    <text class="code hit" x="756" y="156">3</text>
+    <text class="code" x="487" y="188">0xd79bac43</text>
+    <text x="697" y="188">内联文件 ID 3</text>
+    <text class="code" x="487" y="220">0xdad0049a</text>
+    <text class="code" x="638" y="220">11</text>
+    <text class="code" x="756" y="220">2</text>
   </g>
-  <g color="#9c7454">
-    <use href="#folder" x="74" y="257"/>
-    <text class="dir brown" x="99" y="263">snapshots/</text>
-    <text class="brown" x="402" y="263">Git 快照缓存，供切换提交时复用</text>
-    <use href="#file" x="118" y="297"/>
-    <text class="path" x="142" y="303">state.bin</text>
-    <text x="402" y="303">记录文件内容标识、已缓存的树及其段引用</text>
-    <use href="#file" x="118" y="337"/>
-    <text class="path" x="142" y="343">&lt;epoch&gt;-&lt;tree&gt;.bin</text>
-    <text x="402" y="343">保存一棵 Git 树的文件版本和段清单</text>
+  <g id="postings">
+    <rect class="panel" x="394" y="291" width="430" height="197" rx="8"/>
+    <rect class="header" x="395" y="292" width="428" height="44" rx="7"/>
+    <text class="file" x="482" y="320">S.postings</text>
+    <text x="692" y="320">压缩的文件 ID 列表</text>
+    <text class="note" x="469" y="361">偏移 0–7</text>
+    <text class="note" x="616" y="361">8–10</text>
+    <text class="note" x="754" y="361">11–12</text>
+    <rect x="410" y="371" width="118" height="36" fill="#f0f2f4"/>
+    <rect class="selected" x="531" y="371" width="170" height="36"/>
+    <rect x="704" y="371" width="104" height="36" fill="#f0f2f4"/>
+    <text class="code" x="469" y="395">CODERGP6</text>
+    <text class="code hit" x="616" y="395">01 03 01</text>
+    <text class="code" x="756" y="395">00 02</text>
+    <text class="note" x="609" y="435">首个 ID 为 1，依次加 3、加 1</text>
+    <text x="609" y="469">文件 ID　<tspan class="code hit">[1, 4, 5]</tspan></text>
   </g>
-  <g color="#697886">
-    <use href="#lock" x="74" y="383"/>
-    <text class="path" x="99" y="389">read.lock</text>
-    <text x="402" y="389">打开索引段期间阻止旧段回收</text>
-    <use href="#lock" x="74" y="425"/>
-    <text class="path" x="99" y="431">write.lock</text>
-    <text x="402" y="431">确保同一时间只有一个进程写入索引</text>
-    <use href="#file" x="74" y="467"/>
-    <text class="path" x="99" y="473">fsevents.bin</text>
-    <text x="402" y="473">记录事件回放位置（仅限 macOS，按需生成）</text>
+  <g id="query">
+    <path class="link" d="M275 150H392"/>
+    <text x="334" y="135">① 选段</text>
+    <path class="link" d="M609 239V289"/>
+    <text x="713" y="270">③ 从偏移 8 读 3 字节</text>
+    <path class="link" d="M393 461H276"/>
+    <text x="334" y="421">④ 按 ID</text>
+    <text x="334" y="444">查文件路径</text>
   </g>
 </svg>

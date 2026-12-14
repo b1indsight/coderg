@@ -36,17 +36,22 @@ python3 -m venv .venv
 
 ## 索引文件结构
 
-![.coderg-index 目录下的活动清单、不可变段、Git 快照缓存、读写锁与可选的 macOS 事件记录。](storage.png)
+![查询 jpg 时，manifest.bin 指向段 S，S.lookup 定位 S.postings 中的三个字节。解码得到 ID 1、4、5，回到清单找到 b.txt、e.txt、f.txt。](storage.png)
 
-**图注**　查询从 `manifest.bin` 找到当前有效的索引段。每段有一对同名文件。在 `.lookup` 中找到哈希键后，若记录内联了文件 ID，就直接返回该 ID。其余命中记录则按位置读取 `.postings` 中的压缩列表。新增工作区变更可以写入新段，Git 快照可复用已有段。
+**图注**　橙色标出查询 `jpg` 时用到的数据。图中用 `S` 代替实际段编号，省略 `segments/` 目录前缀。三个文件展示的是同一次建索引的结果。
 
-图中展示已有提交的 Git 仓库，使用默认目录 `.coderg-index/`。`<id>` 是补齐到 20 位的十进制段编号。`<epoch>` 是补齐到 20 位的缓存代号，`<tree>` 是 Git 树对象 ID。普通未变更查询无需加载快照缓存。没有提交的仓库和非 Git 目录不使用该缓存。`fsevents.bin` 仅在 macOS 上按需生成。
+1. **从清单选段。** [manifest.bin](../../src/manifest.rs) 保存索引版本、文件记录和段目录。文件 ID 对应文件记录的下标，倒排表只需存 ID。
+2. **按键定位。** `jpg` 的哈希键为 `0x38f52fe7`。[S.lookup](../../src/segment.rs) 的定长块目录用于二分定位，块内记录采用变长编码。图中列出解码后的逻辑值。偏移等于块的起始偏移加上前面各外部列表的字节数。单个文件 ID 可以直接内联，无需读取倒排列表。
+3. **解码倒排表。** 跳过 `S.postings` 的 8 字节文件头，从偏移 8 读取 `01 03 01`。这个[短列表](../../src/segment/posting.rs)先存首个 ID，再存相邻 ID 的差值，依次得到 1、4、5。
+4. **按 ID 查路径。** 核对文件的有效版本，回到清单找到 `b.txt`、`e.txt`、`f.txt`，最后读取原文验证匹配。
 
-参见[清单格式](../manifest-format.md)、[段文件读写](../../src/segment.rs)、[快照管理](../commit-snapshots.md)和[事件回放](../../src/index/events.rs)。
+**更新方式。** 已发布的段保持不变。增量索引把变更写入新段，再原子替换清单。达到维护条件后可以[合并多个段](../generational-index-refresh.md)，[历史快照](../commit-snapshots.md)仍引用的段需保留。
+
+示例使用六个无换行的文件，`a.txt` 到 `f.txt` 依次只含 `foo`、`jpg`、`foo`、`png`、`jpg`、`jpg`。查询命令为 `coderg search -F -l jpg`。
 
 [浏览器预览](storage.html) · [可编辑 SVG](storage.svg) · [双倍分辨率 PNG](storage.png)
 
-导出时沿用上方 Chrome 命令，将 `flow.html` 和 `flow.png` 换成 `storage.html` 和 `storage.png`，窗口尺寸改为 `--window-size=840,496`。
+导出时沿用上方 Chrome 命令，将 `flow.html` 和 `flow.png` 换成 `storage.html` 和 `storage.png`，窗口尺寸改为 `--window-size=840,502`。
 
 ## Sparse N-gram 生成示例：`git log`
 
