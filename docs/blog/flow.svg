@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="548" viewBox="0 0 840 548" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">coderg 从源码索引到查询结果的流程</title>
+  <desc id="desc">源码中的稀疏 N-gram 映射到文件 ID。能安全筛选时，用查询键查倒排表，否则选取全部已索引文件。两条路径都在原文中验证匹配后输出。</desc>
+  <defs>
+    <style>
+      text { font: 17px "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; text-anchor: middle; fill: #2f343b }
+      .heading { font-weight: 600; fill: #426784 }
+      .detail { font-size: 15px; fill: #505d6b }
+      .branch { font-size: 16px; fill: #79593b }
+      .step { fill: #e7eef5; stroke: #7b8fa8 }
+      .input { fill: #f6ebe2; stroke: #ae896b }
+      .decision { fill: #f6f0df; stroke: #aa9968 }
+      .result { fill: #e2ecdf; stroke: #809777 }
+      .links path { fill: none; stroke: #5b6470; stroke-width: 1.6; marker-end: url(#arrow) }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path fill="#5b6470" d="M0 0 10 5 0 10Z"/>
+    </marker>
+  </defs>
+  <rect width="840" height="548" fill="white"/>
+  <g class="links">
+    <path d="M180 92V124"/>
+    <path d="M180 194V232"/>
+    <path d="M180 302V382H397"/>
+    <path d="M548 92V124"/>
+    <path d="M548 194V218"/>
+    <path d="M548 316V347"/>
+    <path d="M698 267H800V498H699"/>
+    <path d="M548 417V463"/>
+    <path d="M398 498H331"/>
+  </g>
+  <g id="index" transform="translate(180 0)">
+    <text class="heading" y="28">构建与更新索引</text>
+    <rect class="input" x="-150" y="46" width="300" height="46" rx="6"/>
+    <text y="75">源码文件</text>
+    <rect class="step" x="-150" y="124" width="300" height="70" rx="6"/>
+    <text y="154">提取稀疏 N-gram</text>
+    <text class="detail" y="178">将字节片段哈希为索引键</text>
+    <rect class="step" x="-150" y="232" width="300" height="70" rx="6"/>
+    <text y="262">建立或更新倒排索引</text>
+    <text class="detail" y="286">每个键对应一组文件 ID</text>
+    <text class="detail" x="109" y="370">倒排表</text>
+  </g>
+  <g id="search" transform="translate(548 0)">
+    <text class="heading" y="28">解析与执行查询</text>
+    <rect class="input" x="-150" y="46" width="300" height="46" rx="6"/>
+    <text y="75">正则表达式或固定字符串</text>
+    <rect class="step" x="-150" y="124" width="300" height="70" rx="6"/>
+    <text y="154">解析查询模式</text>
+    <text class="detail" y="178">从字面量中提取查询键</text>
+    <path class="decision" d="M0 219 150 267 0 315 -150 267Z"/>
+    <text y="273">能否用索引排除文件？</text>
+    <text class="branch" x="21" y="337">能</text>
+    <text class="branch" x="201" y="255">不能</text>
+    <text class="detail" x="208" y="377">全部</text>
+    <text class="detail" x="208" y="399">已索引文件</text>
+    <rect class="step" x="-150" y="347" width="300" height="70" rx="6"/>
+    <text y="377">按查询键筛选文件</text>
+    <text class="detail" y="401">对文件 ID 集合求交集或并集</text>
+    <text class="detail" x="50" y="446">候选文件</text>
+    <rect class="step" x="-150" y="463" width="300" height="70" rx="6"/>
+    <text y="493">读取原文，逐行匹配</text>
+    <text class="detail" y="517">用完整查询模式验证命中</text>
+  </g>
+  <g id="output" transform="translate(180 0)">
+    <rect class="result" x="-150" y="463" width="300" height="70" rx="6"/>
+    <text y="493">输出搜索结果</text>
+    <text class="detail" y="517">匹配行、文件名或计数</text>
+  </g>
+</svg>

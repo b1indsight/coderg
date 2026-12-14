@@ -15,3 +15,21 @@ python3 -m venv .venv
 .venv/bin/python -m pip install matplotlib==3.11.2
 .venv/bin/python docs/blog/plot.py
 ```
+
+## coderg 查询流程
+
+![从源码构建倒排索引，按查询模式筛选候选文件，再读取原文验证匹配并输出结果。](flow.png)
+
+**图注**　左列展示可跨查询复用的索引，右列展示一次查询。默认搜索会检查源码变化，必要时更新或重建索引。只有能保证不漏掉匹配时，coderg 才用倒排表排除文件。否则，它会检查全部已索引文件。两条路径都以原文匹配为准。
+
+图中箭头表示数据流，省略了刷新与查询可能并行的细节。参见[索引构建](../../src/index.rs)、[查询键提取](../../src/query.rs)和[候选筛选与原文验证](../../src/search.rs)。
+
+[浏览器预览](flow.html) · [可编辑 SVG](flow.svg) · [双倍分辨率 PNG](flow.png)
+
+预览页直接引用 SVG。修改后，在本目录用 Chrome 导出正文插图（macOS 示例）：
+
+```sh
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless \
+  --user-data-dir="$(mktemp -d)" --hide-scrollbars --window-size=840,548 \
+  --force-device-scale-factor=2 --screenshot="$PWD/flow.png" "file://$PWD/flow.html"
+```
