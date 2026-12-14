@@ -1,60 +1,44 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="840" height="428" viewBox="0 0 840 428" role="img" aria-labelledby="title desc" lang="zh-CN">
-  <title id="title">open.*file 的两层逻辑求交</title>
-  <desc id="desc">ope 与 pen 的倒排表交集为 a、b、c，fil 与 ile 的交集为 a、b、d。两组候选文件再求交集得到 a 和 b。只有 a.py 的原文满足正则。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="356" viewBox="0 0 840 356" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">正则 (jp|pn)g 如何利用三元组索引</title>
+  <desc id="desc">把公共后缀 g 接到两个分支，得到 jpg 和 png。前者的倒排表包含 a.py 和 c.py，后者包含 b.py 和 c.py。取并集后只需验证三个文件。</desc>
   <defs>
     <style>
       text { font: 17px "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; fill: #2f343b; text-anchor: middle }
       .code { font: 18px Menlo, Consolas, monospace }
-      .word { font: bold 21px Menlo, Consolas, monospace }
+      .pattern { font: bold 24px Menlo, Consolas, monospace }
+      .key { font: bold 21px Menlo, Consolas, monospace }
       .blue { fill: #386483 }
       .brown { fill: #895735 }
-      .label { font-size: 15px; fill: #525e6c }
+      .label { font-size: 16px; fill: #525e6c }
       .link { stroke: #5b6470; stroke-width: 1.5; fill: none; marker-end: url(#arrow) }
     </style>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
       <path fill="#5b6470" d="M0 0 10 5 0 10Z"/>
     </marker>
-    <g id="labels">
-      <text class="label" x="64" y="55">三元组</text>
-      <text class="label" x="250" y="55">文件集合</text>
-      <text class="code" x="122" y="90">→</text>
-      <text class="code" x="122" y="127">→</text>
-      <text x="85" y="177">词内交集</text>
-    </g>
   </defs>
-  <rect width="840" height="428" fill="white"/>
-  <text x="420" y="29">正则查询　<tspan class="word blue">open</tspan><tspan class="word">.*</tspan><tspan class="word brown">file</tspan></text>
-  <g transform="translate(16 48)">
-    <rect width="386" height="195" rx="8" fill="#f3f7fa" stroke="#a4b9cb"/>
-    <rect y="145" width="386" height="50" rx="8" fill="#dfeaf3"/>
-    <text class="word blue" x="193" y="28">open</text>
-    <use href="#labels"/>
-    <text class="code blue" x="64" y="90">ope</text>
-    <text class="code blue" x="64" y="127">pen</text>
-    <text class="code" x="250" y="90">{a, b, c, e}</text>
-    <text class="code" x="250" y="127">{a, b, c, d}</text>
-    <text class="code blue" x="250" y="177">{a, b, c}</text>
+  <rect width="840" height="356" fill="white"/>
+  <text class="pattern" x="420" y="32">(<tspan class="blue">jp</tspan>|<tspan class="brown">pn</tspan>)g</text>
+  <text class="label" x="420" y="66">两个分支共用后缀 g</text>
+  <path class="link" d="M346 25H210V87"/>
+  <path class="link" d="M494 25H630V87"/>
+  <g transform="translate(20 89)">
+    <rect width="380" height="110" rx="7" fill="#edf3f8" stroke="#a4b9cb"/>
+    <text class="key" x="190" y="39"><tspan class="blue">jp</tspan> + g  →  <tspan class="blue">jpg</tspan></text>
+    <path stroke="#c5d3df" d="M18 55H362"/>
+    <text class="label" x="81" y="89">倒排表</text>
+    <text class="code" x="230" y="89">{a.py, c.py}</text>
   </g>
-  <g transform="translate(438 48)">
-    <rect width="386" height="195" rx="8" fill="#fbf7f3" stroke="#c9ae96"/>
-    <rect y="145" width="386" height="50" rx="8" fill="#f1e3d6"/>
-    <text class="word brown" x="193" y="28">file</text>
-    <use href="#labels"/>
-    <text class="code brown" x="64" y="90">fil</text>
-    <text class="code brown" x="64" y="127">ile</text>
-    <text class="code" x="250" y="90">{a, b, c, d}</text>
-    <text class="code" x="250" y="127">{a, b, d, e}</text>
-    <text class="code brown" x="250" y="177">{a, b, d}</text>
+  <g transform="translate(440 89)">
+    <rect width="380" height="110" rx="7" fill="#faf2ea" stroke="#c9ae96"/>
+    <text class="key" x="190" y="39"><tspan class="brown">pn</tspan> + g  →  <tspan class="brown">png</tspan></text>
+    <path stroke="#e0cdbc" d="M18 55H362"/>
+    <text class="label" x="81" y="89">倒排表</text>
+    <text class="code" x="230" y="89">{b.py, c.py}</text>
   </g>
-  <path class="link" d="M209 244V293H267"/>
-  <path class="link" d="M631 244V293H573"/>
-  <rect x="269" y="270" width="302" height="46" rx="6" fill="#e3ecdf" stroke="#91a58a"/>
-  <text x="420" y="299">两词求交　候选文件 <tspan class="code">{a, b}</tspan></text>
-  <text class="label" x="420" y="347">逐行验证正则</text>
-  <path class="link" d="M336 317V340H209V362"/>
-  <path class="link" d="M504 317V340H631V362"/>
-  <rect x="16" y="364" width="386" height="50" rx="6" fill="#e3ecdf"/>
-  <text x="209" y="395"><tspan class="code">a.py　open(file)</tspan>　命中</text>
-  <rect x="438" y="364" width="386" height="50" rx="6" fill="#f0f2f4"/>
-  <text x="631" y="395"><tspan class="code">b.py　file.open()</tspan>　顺序相反，排除</text>
+  <path class="link" d="M210 200V221H293V248"/>
+  <path class="link" d="M630 200V221H547V248"/>
+  <text x="420" y="227">取并集 ∪</text>
+  <rect x="184" y="250" width="472" height="52" rx="7" fill="#e3ecdf" stroke="#91a58a"/>
+  <text x="420" y="282">候选文件　<tspan class="code">{a.py, b.py, c.py}</tspan></text>
+  <text class="label" x="420" y="336">逐行验证正则，两个分支都命中的 <tspan class="code">c.py</tspan> 只需读取一次</text>
 </svg>

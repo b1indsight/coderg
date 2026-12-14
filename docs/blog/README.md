@@ -46,16 +46,14 @@ python3 -m venv .venv
 
 导出时沿用上方 Chrome 命令，将 `flow.html` 和 `flow.png` 换成 `inverted.html` 和 `inverted.png`，窗口尺寸改为 `--window-size=840,430`。
 
-## 正则优化示例：两个词的候选文件如何求交
+## 正则优化示例：把公共后缀接到每个分支
 
-![open 的两张三元组倒排表求交得到 a、b、c，file 得到 a、b、d。两组候选的交集为 a、b，只有 a.py 通过正则验证。](regex.png)
+![正则 (jp|pn)g 展开为 jpg 和 png，两个三元组的倒排表取并集，得到三个候选文件。](regex.png)
 
-**图注**　查询 `open.*file` 时，`open` 选出 `ope` 和 `pen`，`file` 选出 `fil` 和 `ile`。按词分别求交，再对两组候选文件求交，得到 `a.py` 和 `b.py`。文件级的交集无法判断片段的位置。逐行验证时，只有 `a.py` 中的 `open` 出现在同一行的 `file` 之前。
+**图注**　查询 `(jp|pn)g` 时，`jp` 和 `pn` 都只有两个字节。分别接上公共后缀 `g`，就得到两个可查索引的三元组 `jpg` 和 `png`。竖线表示“或”，因此两组候选文件取并集。两个分支都选中的 `c.py` 只需验证一次。
 
-图中字母代表同名的 Python 文件。五个文件各有一行，依次为 `open(file)`、`file.open()`、`open(filter)`、`append(file)` 和 `scope(miles)`。
-
-图中两层交集表示逻辑关系。这个例子恰好选中四个三元组，其他词也可能选中[更长的稀疏 N-gram](../../src/ngram.rs)。实际执行时，coderg 将[两个必需字面量](../../src/query.rs)的[查询键合并去重](../../src/search.rs)，在[每个索引段内分批求交](../../src/index.rs)，无需先生成两个独立的文件集合。
+示例中，`a.py` 写着 `photo = 'a.jpg'`，`b.py` 写着 `icon = 'b.png'`，`c.py` 写着 `types = ['jpg', 'png']`，`d.py` 写着 `logo = 'd.svg'`。运行 `coderg search -l '(jp|pn)g'` 时，前三个文件命中，`d.py` 在索引阶段被排除。图中用文件名代替文件 ID。参见[字面量提取](../../src/query.rs)与[分支求并集和原文验证](../../src/search.rs)。
 
 [浏览器预览](regex.html) · [可编辑 SVG](regex.svg) · [双倍分辨率 PNG](regex.png)
 
-导出时沿用上方 Chrome 命令，将 `flow.html` 和 `flow.png` 换成 `regex.html` 和 `regex.png`，窗口尺寸改为 `--window-size=840,428`。
+导出时沿用上方 Chrome 命令，将 `flow.html` 和 `flow.png` 换成 `regex.html` 和 `regex.png`，窗口尺寸改为 `--window-size=840,356`。

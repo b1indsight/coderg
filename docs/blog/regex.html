@@ -10,7 +10,7 @@
   figcaption { margin: 12px 4% }
 </style>
 <figure>
-  <img src="regex.svg" alt="open 和 file 各自的三元组倒排表求交后，再将两组文件求交，得到 a.py 和 b.py。">
-  <figcaption>字母代表同名的 Python 文件。图中按词分组说明交集关系。实际查询会合并四个键，在每个索引段内求交。文件级求交不检查顺序，最后再用正则逐行验证。</figcaption>
+  <img src="regex.svg" alt="两个分支分别接上后缀 g，得到 jpg 和 png。合并两张倒排表后，候选文件为 a.py、b.py 和 c.py。">
+  <figcaption>正则 <code>(jp|pn)g</code> 中的竖线表示“或”。任一分支命中即可，因此两张倒排表取并集。没有命中任何分支的 d.py 可跳过原文验证。</figcaption>
 </figure>
 </html>
