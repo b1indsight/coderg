@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>倒排索引示例</title>
+<style>
+  body { margin: auto; max-width: 840px; color: #505d6b; font: 16px/1.65 sans-serif }
+  img { display: block; width: 100% }
+  figure { margin: 0 }
+  figcaption { margin: 12px 4% }
+</style>
+<figure>
+  <img src="inverted.svg" alt="查询 gather 时，两个倒排表的交集为文件 1 和 3，只有文件 1 通过原文验证。">
+  <figcaption>查询 gather 时，gath 和 ther 在 th 处重叠。倒排表只记录文件 ID，无法判断两个片段在原文中的相对位置。图中用片段代替实际的哈希键。</figcaption>
+</figure>
+</html>

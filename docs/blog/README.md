@@ -33,3 +33,15 @@ python3 -m venv .venv
   --user-data-dir="$(mktemp -d)" --hide-scrollbars --window-size=840,548 \
   --force-device-scale-factor=2 --screenshot="$PWD/flow.png" "file://$PWD/flow.html"
 ```
+
+## 倒排索引示例：查找 `gather`
+
+![gath 对应文件 1、3、4，ther 对应文件 1、2、3。两组 ID 的交集是 1 和 3，只有文件 1 包含 gather。](inverted.png)
+
+**图注**　用 `coderg search -F gather` 搜索时，`gath` 和 `ther` 在 `th` 处重叠。两个倒排表都包含文件 3，却没有记录片段的位置。读到原文 `gath = other()` 才能确定，两个片段没有连成 `gather`。最终只有文件 1 命中。
+
+图中四个文件和 ID 用于演示。为方便阅读，只展示[查询选中的片段](../../src/ngram.rs)，用片段文本代替实际的 32 位哈希键。参见[候选文件筛选与验证](../../src/search.rs)。
+
+[浏览器预览](inverted.html) · [可编辑 SVG](inverted.svg) · [双倍分辨率 PNG](inverted.png)
+
+导出时沿用上方 Chrome 命令，将 `flow.html` 和 `flow.png` 换成 `inverted.html` 和 `inverted.png`，窗口尺寸改为 `--window-size=840,430`。
