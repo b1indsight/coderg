@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="350" viewBox="0 0 840 350" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">正则 GET.*200 如何利用索引减少原文匹配</title>
+  <desc id="desc">四个文件中，只有 a.txt 和 b.txt 同时包含 GET 和 200。逐行验证时，b.txt 的片段顺序相反，只有 a.txt 命中。</desc>
+  <defs>
+    <style>
+      text { font: 17px "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; fill: #2f343b }
+      .code { font: 18px Menlo, Consolas, monospace }
+      .pattern { font: 24px Menlo, Consolas, monospace }
+      .get { fill: #376586; font-weight: bold }
+      .status { fill: #925f40; font-weight: bold }
+      .label { font-size: 15px; fill: #5b6470 }
+      .stage { font-weight: 600; fill: #426784 }
+      .muted { fill: #626e7b }
+      .candidate { fill: #e5edf5 }
+      .hit { fill: #e2ecdf }
+      .skip { fill: #f1f3f5 }
+      .arrow { stroke: #5b6470; stroke-width: 1.5; marker-end: url(#tip) }
+    </style>
+    <marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path fill="#5b6470" d="M0 0 10 5 0 10Z"/>
+    </marker>
+  </defs>
+  <rect width="840" height="350" fill="white"/>
+  <g id="stages" text-anchor="middle">
+    <text class="stage" x="147" y="29">输入正则</text>
+    <text class="pattern" x="147" y="65"><tspan class="get">GET</tspan>.*<tspan class="status">200</tspan></text>
+    <path class="arrow" d="M252 46H305"/>
+    <text class="stage" x="415" y="29">索引初筛</text>
+    <text x="415" y="63">同时包含 <tspan class="code get">GET</tspan> 和 <tspan class="code status">200</tspan></text>
+    <path class="arrow" d="M528 46H581"/>
+    <text class="stage" x="704" y="29">正则验证</text>
+    <text x="704" y="63">同一行先有 <tspan class="code get">GET</tspan>，后有 <tspan class="code status">200</tspan></text>
+  </g>
+  <path stroke="#cbd3dc" d="M18 89H822M18 131H822M18 186H278M18 240H822M18 294H278"/>
+  <g>
+    <text class="label" x="21" y="117">文件</text>
+    <text class="label" x="106" y="117">原文示例</text>
+    <text class="label" x="415" y="117" text-anchor="middle">2 个候选文件</text>
+    <text class="label" x="704" y="117" text-anchor="middle">1 个命中文件</text>
+  </g>
+  <g id="files">
+    <text class="code" x="21" y="166">a.txt</text>
+    <text class="code" x="106" y="166"><tspan class="get">GET</tspan> /api <tspan class="status">200</tspan></text>
+    <text class="code" x="21" y="220">b.txt</text>
+    <text class="code" x="106" y="220"><tspan class="status">200</tspan> <tspan class="get">GET</tspan> /api</text>
+    <text class="code" x="21" y="274">c.txt</text>
+    <text class="code" x="106" y="274"><tspan class="get">GET</tspan> /api 404</text>
+    <text class="code" x="21" y="328">d.txt</text>
+    <text class="code" x="106" y="328">POST /api <tspan class="status">200</tspan></text>
+  </g>
+  <g id="filter" text-anchor="middle">
+    <rect class="candidate" x="307" y="140" width="216" height="40" rx="5"/>
+    <rect class="candidate" x="307" y="194" width="216" height="40" rx="5"/>
+    <text x="415" y="166">保留</text>
+    <text x="415" y="220">保留</text>
+    <path class="arrow" d="M534 160H577"/>
+    <path class="arrow" d="M534 214H577"/>
+    <text class="muted" x="415" y="274">缺少 <tspan class="code status">200</tspan></text>
+    <text class="muted" x="415" y="328">缺少 <tspan class="code get">GET</tspan></text>
+  </g>
+  <g id="verification" text-anchor="middle">
+    <rect class="hit" x="587" y="140" width="235" height="40" rx="5"/>
+    <text x="704" y="166">命中</text>
+    <rect class="skip" x="587" y="194" width="235" height="40" rx="5"/>
+    <text x="704" y="220">排除，顺序相反</text>
+    <rect class="skip" x="587" y="248" width="235" height="94" rx="5"/>
+    <text class="muted" x="704" y="301">跳过正则验证</text>
+  </g>
+</svg>

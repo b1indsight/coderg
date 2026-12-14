@@ -45,3 +45,15 @@ python3 -m venv .venv
 [浏览器预览](inverted.html) · [可编辑 SVG](inverted.svg) · [双倍分辨率 PNG](inverted.png)
 
 导出时沿用上方 Chrome 命令，将 `flow.html` 和 `flow.png` 换成 `inverted.html` 和 `inverted.png`，窗口尺寸改为 `--window-size=840,430`。
+
+## 正则优化示例：先筛文件，再验证顺序
+
+![GET.*200 从四个文件中筛出 a.txt 和 b.txt，只有 a.txt 中的 GET 出现在 200 之前。](regex.png)
+
+**图注**　运行 `coderg search 'GET.*200'` 时，`.*` 允许两个固定片段之间出现零个或多个字符。索引先对 `GET` 和 `200` 的倒排表求交集。四个单行文件中，只需对两个候选文件运行正则。`b.txt` 中的 `200` 在 `GET` 之前，因此只有 `a.txt` 命中。
+
+图中数字是示例文件数。参见[正则字面量提取](../../src/query.rs)和[候选文件筛选与逐行验证](../../src/search.rs)。
+
+[浏览器预览](regex.html) · [可编辑 SVG](regex.svg) · [双倍分辨率 PNG](regex.png)
+
+导出时沿用上方 Chrome 命令，将 `flow.html` 和 `flow.png` 换成 `regex.html` 和 `regex.png`，窗口尺寸改为 `--window-size=840,350`。
