@@ -95,19 +95,10 @@ state, allocator overhead, and resident mappings are outside this buffer budget;
 it is not a hard process RSS limit. See the [design and benchmark](docs/index-build-memory-budget.md).
 The [build optimization overview](docs/index-build-evolution.md) compares the
 original implementation with the current pipeline and summarizes measured gains.
-The [project benchmark](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/main-projects-2026-09-09.md) measures
-build time, peak memory, and query latency against the previous main branch on
-frozen vLLM, viberwhisper, and agentflow snapshots.
-The [latest weighting benchmark](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/identifier-word-or-2026-09-10.md)
-compares 85 case-sensitive identifier, word, and OR queries over 31 rounds.
-The default English prior performs about the same overall as measured Chromium
-letter-pair weights, with gains and regressions on individual queries. On vLLM,
-its index is 73.03 MiB versus 62.54 MiB for hash-only weights and 68.72 MiB for
-Chromium pairs. See the [default-weight decision](docs/letter-frequency-weights.md#最新-benchmark-与默认方案).
 
 Each lookup block uses a type bitmap and fixed-width inline document IDs
 when they take less space than tagged varints. Existing lookup blocks remain
-readable. See the [size and query measurements](docs/search-and-indexing.md).
+readable. See the [lookup format](docs/implemented-optimizations.md#41-排序分块和压缩).
 
 New postings use [adaptive bit packing](docs/implemented-optimizations.md#41-排序分块和压缩)
 for blocks of 16 document ID gaps. The reader also accepts 128-gap blocks
@@ -239,62 +230,20 @@ includes the detailed comparisons and archived evidence.
 
 ## Benchmark against ripgrep
 
-The [query benchmark](docs/query-frequency.md) compares the main branch,
-the new intersection order, optional separator weights and ripgrep on vLLM
-and Chromium with default refresh enabled.
+The [vLLM and Chromium benchmark](docs/search-and-indexing.md) compares
+coderg with ripgrep 16.0.0 on unchanged source trees. Each cell sums the
+median times of six file-list queries in milliseconds. Coderg used existing
+indexes with default refresh enabled. Initial indexing time is excluded.
 
-The [vLLM and Chromium comparison](docs/search-and-indexing.md) shows first
-searches without an index and repeated searches with default refresh enabled.
-It also measures full builds, updates after three file edits, index size
-relative to source text, and peak resident memory.
+| Corpus | main (`bf85557`) | Default (`45806bd`) | Separator weights (`45806bd`) | rg |
+| --- | ---: | ---: | ---: | ---: |
+| vLLM | 232.05 | 227.00 | 231.14 | 594.05 |
+| Chromium | 1,393.69 | 1,077.18 | 1,024.41 | 53,119.38 |
 
-See the [benchmark index](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/README.md) for current results and the
-status of earlier experiments. Historical measurements refer to their archived binaries.
-
-The [binary manifest benchmark](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/chromium-binary-manifest-2026-09-09.md)
-reduces Chromium manifest read and decode time from 205.08 ms to 30.76 ms, and
-the binary file occupies 110.23 MiB. In that binary-manifest baseline, no-refresh search for
-`MAX_FILE_SIZE` took 59.96 ms; default search took 1.86 s because it still
-checks the full source snapshot.
-
-The earlier [JSON-manifest Chromium benchmark](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/chromium-max-file-size-2026-09-09.md)
-searched `MAX_FILE_SIZE` across 461,882 indexed text files (2.83 GiB).
-After warmup, 15 measured runs gave these median process times:
-
-| Mode | Median | Speedup over rg |
-|---|---:|---:|
-| coderg, default freshness check | 2.055 s | 3.86× |
-| coderg, `--no-refresh` | 263.96 ms | 30.01× |
-| rg | 7.923 s | 1.00× |
-
-All modes returned the same 98 files and 114 matching lines. The official
-source snapshot excludes separately fetched DEPS dependencies and has no Git
-metadata. Initial indexing took 65.24 s and produced a 1.95 GiB index; these
-costs are separate from search timing. These are warmed repeated searches,
-not cold-start measurements.
-
-Before the binary manifest change,
-[search profiling](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/chromium-search-profile-2026-09-09.md)
-attributed about 231 ms to loading the 208 MiB JSON manifest, including 197 ms
-of deserialization. Candidate filtering takes 0.54 ms; reading and matching
-the 102 candidates takes 4.95 ms. These internal stage times do not measure
-the end-to-end latency of a persistent service, which has not been tested.
-Default refresh separately spends about 1.75 s checking the source snapshot.
-
-Earlier JSON manifest profiles show how costs depend on repository size and query selectivity:
-
-| Profiled query | Manifest read + parse | Release no-refresh | rg |
-|---|---:|---:|---:|
-| vLLM `^class` | 3.18 ms | 30.75 ms | 77.51 ms |
-| viberwhisper `^impl` | 0.086 ms | 3.83 ms | 6.27 ms |
-| agentflow `^class` | 0.078 ms | 3.68 ms | 6.37 ms |
-
-These follow-up measurements use 5 warmup rounds and 31 measured rounds,
-with identical matching output verified against rg. See the
-[vLLM profile](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/vllm-no-refresh-profile-2026-09-09.md) and
-[small-repository profiles](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/small-no-refresh-profile-2026-09-09.md)
-for stage timings, commands, and raw samples. Each row measures one query,
-not an aggregate across a query suite.
+All 12 queries returned the same file lists as rg. Timings varied with run
+order, especially on Chromium. In a [balanced rerun](docs/search-and-indexing.md#均衡轮换复测)
+rotating only the coderg builds, the default build took 1.7% less time on
+vLLM and 7.3% less on Chromium than the main branch baseline.
 
 The [index-build memory optimization](docs/index-build-memory-optimization.md)
 explains the construction data structures and their measured memory savings.
