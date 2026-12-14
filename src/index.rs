@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::{BufWriter, Read, Write},
     path::{Path, PathBuf},
@@ -653,6 +653,52 @@ pub fn load_for_search(path: &Path, requested_index_dir: Option<&Path>) -> Resul
     })
 }
 
+// Posting headers contain byte lengths, not document counts. Decode a bounded
+// batch before ordering by frequency so an empty intersection can still skip
+// the rest of a long query.
+fn intersect_segment(
+    keys: &[ngram::GramHash],
+    mut load: impl FnMut(ngram::GramHash) -> Result<Vec<u32>>,
+) -> Result<Vec<u32>> {
+    const BATCH: usize = 8;
+    let mut candidates: Option<Vec<u32>> = None;
+    for batch in keys.chunks(BATCH) {
+        let mut lists = Vec::with_capacity(batch.len());
+        for &key in batch {
+            let ids = load(key)?;
+            if ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            lists.push(ids);
+        }
+        lists.sort_unstable_by_key(Vec::len);
+        for mut ids in lists {
+            let Some(current) = candidates.as_mut() else {
+                candidates = Some(ids);
+                continue;
+            };
+            if ids.len() < current.len() {
+                std::mem::swap(current, &mut ids);
+            }
+            if ids.len() / current.len() > 8 {
+                current.retain(|id| ids.binary_search(id).is_ok());
+            } else {
+                let mut rest = ids.as_slice();
+                current.retain(|id| {
+                    while rest.first().is_some_and(|next| next < id) {
+                        rest = &rest[1..];
+                    }
+                    rest.first() == Some(id)
+                });
+            }
+            if current.is_empty() {
+                return Ok(Vec::new());
+            }
+        }
+    }
+    Ok(candidates.unwrap_or_default())
+}
+
 impl DiskIndex {
     fn source_len(&self) -> usize {
         self.mapped
@@ -699,15 +745,29 @@ impl DiskIndex {
     }
 
     pub fn postings(&self, hash: ngram::GramHash) -> Result<Vec<u32>> {
-        let mut current = BTreeSet::new();
+        self.postings_all(&[hash])
+    }
+
+    pub fn postings_all(&self, keys: &[ngram::GramHash]) -> Result<Vec<u32>> {
+        // A live document belongs to exactly one segment. Intersect there
+        // before consulting the manifest, never combining different revisions.
+        let mut current = Vec::new();
         for segment in &self.segments {
-            for id in segment.postings(hash)? {
+            let ids = if let [key] = keys {
+                segment.postings(*key)?
+            } else {
+                intersect_segment(keys, |key| segment.postings(key))?
+            };
+            for id in ids {
                 if self.is_live(id, Some(segment.meta.id))? {
-                    current.insert(id);
+                    current.push(id);
                 }
             }
         }
-        Ok(current.into_iter().collect())
+        if self.segments.len() > 1 {
+            current.sort_unstable();
+        }
+        Ok(current)
     }
 
     pub fn all_document_ids(&self) -> Vec<u32> {
@@ -993,6 +1053,66 @@ pub fn stats(path: &Path, requested_index_dir: Option<&Path>) -> Result<Stats> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn segment_intersection_handles_skew_and_stops_before_the_next_batch() {
+        let ids = intersect_segment(&[1, 2, 3], |key| {
+            Ok(match key {
+                1 => (0..1000).collect(),
+                2 => vec![2, 7, 999, 1001],
+                3 => vec![0, 7, 999],
+                _ => unreachable!(),
+            })
+        })
+        .unwrap();
+        assert_eq!(ids, [7, 999]);
+        let keys: Vec<_> = (0..128).collect();
+        assert!(
+            intersect_segment(&keys, |key| {
+                assert!(key < 8);
+                Ok(vec![key])
+            })
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            intersect_segment(&keys, |key| {
+                assert_eq!(key, 0);
+                Ok(vec![])
+            })
+            .unwrap()
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn conjunction_only_returns_live_ids_in_document_order() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let budget = "16".parse().unwrap();
+        fs::write(root.join("a"), "old")?;
+        fs::write(root.join("b"), "red and tan")?;
+        fs::write(root.join("c"), "red")?;
+        fs::write(root.join("d"), "red tan")?;
+        build(root, None, budget)?;
+        let mut index = load_for_search(root, None)?;
+        fs::write(root.join("a"), "tan and red")?;
+        fs::write(root.join("c"), "only tan")?;
+        fs::remove_file(root.join("d"))?;
+        refresh(&mut index, None, budget)?;
+        let keys = [b"red", b"tan"].map(|s| ngram::best_hash(s).unwrap());
+        for index in [load(root, None)?, load_for_search(root, None)?] {
+            assert!(index.segments.len() > 1);
+            let ids = index.postings_all(&keys)?;
+            assert!(ids.is_sorted());
+            let paths = ids
+                .into_iter()
+                .map(|id| index.document_path(id))
+                .collect::<Result<Vec<_>>>()?;
+            assert_eq!(paths, [Path::new("a"), Path::new("b")]);
+        }
+        Ok(())
+    }
 
     // One byte per possible on-disk key. Keep the shortest gram so cumulative
     // counts are exact even when different lengths collide after compaction.

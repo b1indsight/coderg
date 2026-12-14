@@ -253,10 +253,34 @@ fn print_results(
     Ok(!results.is_empty())
 }
 
+// Only flatten complete conjunctions. Leave alternatives and plans that need
+// budget allocation to the branch-aware executor.
+fn required_keys(strategies: &[query::GramGroup]) -> Option<Vec<ngram::GramHash>> {
+    let mut seen = ngram::GramHashSet::default();
+    let mut keys = Vec::new();
+    for group in strategies {
+        let [branch] = group.as_slice() else {
+            return None;
+        };
+        for &key in branch {
+            if seen.insert(key) {
+                if keys.len() == query::MAX_INDEX_LOOKUPS {
+                    return None;
+                }
+                keys.push(key);
+            }
+        }
+    }
+    (!keys.is_empty()).then_some(keys)
+}
+
 fn choose_candidates(
     index: &index::DiskIndex,
     strategies: &[query::GramGroup],
 ) -> Result<Vec<u32>> {
+    if let Some(keys) = required_keys(strategies) {
+        return index.postings_all(&keys);
+    }
     Ok(
         match intersect_postings(strategies, |hash| index.postings(hash))? {
             Some(candidates) => candidates.into_iter().collect(),
@@ -563,6 +587,23 @@ mod tests {
             match_file(&regex, bytes, Path::new("x"), &options),
             (vec![], 1)
         );
+    }
+
+    #[test]
+    fn required_keys_deduplicate_without_flattening_alternatives_or_exceeding_budget() {
+        assert_eq!(required_keys(&[]), None);
+        assert_eq!(required_keys(&[vec![vec![1], vec![2]]]), None);
+        assert_eq!(
+            required_keys(&[vec![vec![1, 2]], vec![vec![2, 3]]]),
+            Some(vec![1, 2, 3])
+        );
+        let limit = query::MAX_INDEX_LOOKUPS as u32;
+        let full: Vec<_> = (0..limit).collect();
+        assert_eq!(
+            required_keys(&[vec![full.clone()], vec![vec![0]]]),
+            Some(full.clone())
+        );
+        assert_eq!(required_keys(&[vec![full], vec![vec![limit]]]), None);
     }
 
     #[test]

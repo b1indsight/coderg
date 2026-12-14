@@ -218,7 +218,9 @@ next experiments.
 Case-insensitive searches reuse the same index by looking up bounded Unicode
 case variants. Each extracted fragment has at most 128 alternatives, and a query
 reads at most 128 distinct index keys. Complete alternative lists are unioned;
-required fragments are intersected. When the lookup budget is exhausted, prior
+required fragments are intersected. For queries requiring every key within
+budget, each segment intersects the shortest posting lists first in batches of
+eight, then checks document versions. When the lookup budget is exhausted, prior
 complete filters remain usable. Patterns without a safe literal of at least
 three bytes fall back to scanning all indexed text files.
 
@@ -236,6 +238,10 @@ The [vLLM experiment report](https://github.com/b1indsight/coderg/blob/5ca67a247
 includes the detailed comparisons and archived evidence.
 
 ## Benchmark against ripgrep
+
+The [query benchmark](docs/query-frequency.md) compares the main branch,
+the new intersection order, optional separator weights and ripgrep on vLLM
+and Chromium with default refresh enabled.
 
 The [vLLM and Chromium comparison](docs/search-and-indexing.md) shows first
 searches without an index and repeated searches with default refresh enabled.
