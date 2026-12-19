@@ -96,6 +96,28 @@ fn default_search_matches_real_lines_without_crossing_newlines() {
 }
 
 #[test]
+fn file_list_stops_at_one_match_and_respects_zero_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("long.txt");
+    let mut bytes = vec![b'x'; 64 * 1024 - 2];
+    bytes.extend_from_slice(b"needle\nneedle\n");
+    fs::write(path, bytes).unwrap();
+    assert!(coderg(root.path(), &["index"]).status.success());
+    let search = |limit| {
+        coderg(
+            root.path(),
+            &["search", "--no-refresh", "-Fl", "-m", limit, "needle"],
+        )
+    };
+    let hit = search("2");
+    assert!(hit.status.success());
+    assert_eq!(hit.stdout, b"long.txt\n");
+    let none = search("0");
+    assert_eq!(none.status.code(), Some(1));
+    assert!(none.stdout.is_empty());
+}
+
+#[test]
 fn case_insensitive_index_search_agrees_with_regex_matching() {
     let root = tempfile::tempdir().unwrap();
     let documents = [
