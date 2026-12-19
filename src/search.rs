@@ -1,4 +1,9 @@
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::{self, BufRead, BufReader},
+    path::Path,
+};
 
 use anyhow::{Context, Result};
 use rayon::prelude::*;
@@ -214,13 +219,21 @@ fn match_candidates(
     let results: Vec<Option<FileResult>> = candidates
         .par_iter()
         .map_init(
-            || regex.clone(),
-            |regex, &id| -> Result<_> {
+            || (regex.clone(), Vec::new()),
+            |(regex, line), &id| -> Result<_> {
                 let path = disk_index.document_path(id)?;
                 let full_path = root.join(path);
-                let bytes = fs::read(&full_path)
-                    .with_context(|| format!("cannot read {}", full_path.display()))?;
-                let (output, matches) = match_file(regex, &bytes, path, options);
+                let read_error = || format!("cannot read {}", full_path.display());
+                let (output, matches) = if options.files_with_matches {
+                    let file = fs::File::open(&full_path).with_context(read_error)?;
+                    let found = options.max_count != Some(0)
+                        && has_matching_line(regex, BufReader::new(file), line)
+                            .with_context(read_error)?;
+                    (Vec::new(), usize::from(found))
+                } else {
+                    let bytes = fs::read(&full_path).with_context(read_error)?;
+                    match_file(regex, &bytes, path, options)
+                };
                 Ok((matches > 0).then_some(FileResult {
                     id,
                     output,
@@ -393,6 +406,24 @@ fn intersect_postings(
     Ok(Some(candidates))
 }
 
+// A buffer boundary is not a line boundary: anchors need the entire line.
+// Strip only LF, preserving CR and non-UTF-8 bytes just like match_file.
+fn has_matching_line(
+    regex: &Regex,
+    mut reader: impl BufRead,
+    line: &mut Vec<u8>,
+) -> io::Result<bool> {
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', line)? == 0 {
+            return Ok(false);
+        }
+        if regex.is_match(line.strip_suffix(b"\n").unwrap_or(line)) {
+            return Ok(true);
+        }
+    }
+}
+
 fn match_file(regex: &Regex, bytes: &[u8], path: &Path, options: &Options) -> (Vec<String>, usize) {
     let mut lines = Vec::new();
     let mut matches = 0;
@@ -413,9 +444,6 @@ fn match_file(regex: &Regex, bytes: &[u8], path: &Path, options: &Options) -> (V
             continue;
         }
         matches += 1;
-        if options.files_with_matches {
-            break;
-        }
         if !options.count {
             let text = String::from_utf8_lossy(line);
             lines.push(format!("{}:{}:{}", path.display(), line_index + 1, text));
@@ -561,7 +589,64 @@ mod tests {
     }
 
     #[test]
-    fn count_limits_and_file_names_count_matching_lines() {
+    fn file_list_stops_reading_after_the_first_matching_line() {
+        use std::io::Read;
+        struct Unreadable;
+        impl Read for Unreadable {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("unexpected read"))
+            }
+        }
+
+        let regex = Regex::new("^needle$").unwrap();
+        let mut line = Vec::new();
+        let reader = |bytes: &'static [u8]| BufReader::with_capacity(4, bytes.chain(Unreadable));
+        assert!(has_matching_line(&regex, reader(b"miss\nneedle\n"), &mut line).unwrap());
+        assert!(has_matching_line(&regex, reader(b"miss\n"), &mut line).is_err());
+        // A read error cannot turn an incomplete line into an anchored match.
+        assert!(has_matching_line(&regex, reader(b"needle"), &mut line).is_err());
+    }
+
+    #[test]
+    fn file_list_matches_whole_file_line_semantics_across_buffers() {
+        let long = [vec![b'x'; 64 * 1024], b"needle".to_vec()].concat();
+        let mut line = Vec::new();
+        for pattern in [
+            "",
+            "^$",
+            r"\Aneedle\z",
+            "needle$",
+            r"(?s)foo.*bar",
+            r"(?-u:\xFF)",
+        ] {
+            let regex = RegexBuilder::new(pattern).multi_line(true).build().unwrap();
+            for bytes in [
+                b"".as_slice(),
+                b"\n",
+                b"foo\nbar\n",
+                b"foo\n\n",
+                b"needle\r\n",
+                b"needleX",
+                b"\xff\n",
+                b"x\nneedle",
+                &long,
+            ] {
+                let expected = match_file(&regex, bytes, Path::new("x"), &options()).1 > 0;
+                for size in [1, 3, 6, 8192] {
+                    let reader = BufReader::with_capacity(size, bytes);
+                    assert_eq!(
+                        has_matching_line(&regex, reader, &mut line).unwrap(),
+                        expected,
+                        "pattern={pattern:?}, length={}, capacity={size}",
+                        bytes.len()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn count_mode_respects_line_limits() {
         let regex = Regex::new("foo").unwrap();
         let bytes = b"foo foo\nbar\nfoo\n";
         let mut options = options();
@@ -579,13 +664,6 @@ mod tests {
         assert_eq!(
             match_file(&regex, bytes, Path::new("x"), &options),
             (vec![], 0)
-        );
-        options.max_count = None;
-        options.count = false;
-        options.files_with_matches = true;
-        assert_eq!(
-            match_file(&regex, bytes, Path::new("x"), &options),
-            (vec![], 1)
         );
     }
 

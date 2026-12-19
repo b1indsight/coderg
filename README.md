@@ -196,8 +196,11 @@ three bytes fall back to scanning all indexed text files.
 Search matches each LF-delimited line independently, like default `rg` searches.
 Patterns such as `foo\s+bar` and `(?s)foo.*bar` cannot span lines. Empty files and
 the position after a final newline do not produce matching lines. CR bytes are
-preserved, and each matching line is reported or counted once. `-l` stops at the
-first matching line in each file. Multiline search is not currently supported.
+preserved, and each matching line is reported or counted once. With `-l`,
+coderg reads each candidate in buffered chunks and stops requesting data after
+the first matching line. A line that spans multiple chunks is assembled before
+matching, including an unterminated final line. Multiline search is not
+currently supported.
 The [line matching benchmark](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/line-matching-2026-09-09.md)
 records vLLM output parity and the performance impact of this search path.
 
