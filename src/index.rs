@@ -49,7 +49,7 @@ impl FileCollector<'_> {
     fn visit(&mut self, entry: std::result::Result<DirEntry, ignore::Error>) -> WalkState {
         let state = entry
             .map_err(anyhow::Error::from)
-            .and_then(|entry| file_state(self.root, &entry, true));
+            .and_then(|entry| file_state(self.root, &entry));
         match state {
             Ok(Some(state)) => {
                 if let Ok(files) = &mut self.files {
@@ -859,14 +859,24 @@ fn collect_selected(
     selected: impl Fn(&Path) -> bool + Send + Sync + 'static,
 ) -> Result<Vec<FileState>> {
     let mut builder = WalkBuilder::new(root);
-    builder.hidden(false).follow_links(false).filter_entry({
-        let index_dir = index_dir.to_path_buf();
-        move |entry| should_visit(entry, &index_dir) && selected(entry.path())
-    });
-    if let Some(file_count) = previous_file_count.filter(|&count| count <= MAX_SERIAL_WALK_FILES) {
+    builder.hidden(false).follow_links(false);
+    let index_dir = index_dir.to_path_buf();
+    let visit = move |path: &Path| {
+        path != index_dir && path.file_name().is_none_or(|name| name != ".git") && selected(path)
+    };
+    let serial_size = previous_file_count.filter(|&count| count <= MAX_SERIAL_WALK_FILES);
+    #[cfg(target_os = "macos")]
+    if serial_size.is_none()
+        && let Some(mut files) = bulk::collect(&builder, root, &visit)
+    {
+        files.par_sort_unstable_by(|left, right| left.path.cmp(&right.path));
+        return Ok(files);
+    }
+    builder.filter_entry(move |entry| visit(entry.path()));
+    if let Some(file_count) = serial_size {
         let mut files = Vec::with_capacity(file_count);
         for entry in builder.build() {
-            if let Some(state) = file_state(root, &entry?, false)? {
+            if let Some(state) = file_state(root, &entry?)? {
                 files.push(state);
             }
         }
@@ -892,23 +902,16 @@ fn collect_selected(
     for batch in batches {
         files.extend(batch);
     }
-    #[cfg(target_os = "macos")]
-    bulk::fill_metadata(root, &mut files)?;
     files.par_sort_unstable_by(|left, right| left.path.cmp(&right.path));
     Ok(files)
 }
 
-fn file_state(root: &Path, entry: &DirEntry, parallel: bool) -> Result<Option<FileState>> {
+fn file_state(root: &Path, entry: &DirEntry) -> Result<Option<FileState>> {
     if !entry.file_type().is_some_and(|kind| kind.is_file()) {
         return Ok(None);
     }
     let path = entry.path().strip_prefix(root)?.to_path_buf();
-    // The macOS parallel walk fills both fields by directory before returning.
-    let (len, modified_nanos) = if cfg!(target_os = "macos") && parallel {
-        (0, 0)
-    } else {
-        metadata_fields(&entry.metadata()?)
-    };
+    let (len, modified_nanos) = metadata_fields(&entry.metadata()?);
     Ok(Some(FileState {
         path,
         len,
@@ -923,10 +926,6 @@ fn metadata_fields(metadata: &fs::Metadata) -> (u64, u128) {
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |duration| duration.as_nanos());
     (metadata.len(), modified_nanos)
-}
-
-fn should_visit(entry: &DirEntry, index_dir: &Path) -> bool {
-    entry.path() != index_dir && entry.file_name() != ".git"
 }
 
 fn changed_file_count(old: &[FileState], current: &[FileState]) -> usize {

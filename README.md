@@ -160,9 +160,11 @@ walk. No daemon or index rebuild is required. `--no-refresh` skips both paths.
 See [measurements and limitations](docs/interior-alternation.md).
 
 Full walks use the calling thread for snapshots of at most 512 files. Larger
-snapshots and initial builds use the parallel walker. On macOS it batches
-metadata reads by directory with `getattrlistbulk` and checks files with
-missing attributes individually.
+snapshots and initial builds use the parallel walker. On macOS it reads names,
+file types, sizes and modification times in one pass per directory with
+`getattrlistbulk`. Each worker applies the same hierarchical ignore rules and
+checks missing file attributes individually. If directory enumeration fails,
+coderg discards the partial snapshot and retries with the standard walker.
 
 The CLI defaults to 4 Rayon workers, also used as the parallel walker thread
 count. Set `RAYON_NUM_THREADS` to override scanning, sorting, extraction and
