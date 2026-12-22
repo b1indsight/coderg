@@ -7,7 +7,7 @@ use git2::{ObjectType, Oid, Repository};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 type BlobId = [u8; 20];
-const CACHE_VERSION: u32 = 4;
+const CACHE_VERSION: u32 = 5;
 const MAX_OVERLAY_SEGMENTS: usize = 8;
 
 pub struct Stats {
@@ -23,7 +23,7 @@ pub struct Stats {
 }
 
 pub(super) fn stats(directory: &Path, manifest: &Manifest) -> Result<Option<Stats>> {
-    let Some(state) = state_for(directory, manifest)? else {
+    let Some(Published { state, .. }) = state_for(directory, manifest)? else {
         return Ok(None);
     };
     let Some(base) = snapshot_for(directory, &state, &state.active, manifest, &[]) else {
@@ -88,6 +88,83 @@ struct State {
     // Checksummed GC roots, published atomically with the active state.
     roots: HashMap<String, Vec<PathBuf>>,
     registries: HashMap<usize, BlobId>,
+}
+
+// The undo patch belongs to exactly one published manifest. None requests a
+// one-time chain replay after migration or explicit segment compaction.
+#[derive(Serialize, Deserialize)]
+struct Published {
+    state: State,
+    undo: Option<OverlayUndo>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct OverlayUndo {
+    // None means the path was added in the worktree.
+    entries: Vec<(usize, Option<CachedDocument>)>,
+    hidden_segments: Vec<SegmentMeta>,
+}
+
+impl OverlayUndo {
+    fn capture(head: &Snapshot, manifest: &Manifest, oids: &[Option<BlobId>]) -> Self {
+        let mut entries = Vec::new();
+        for (id, cached) in head.documents.iter().enumerate() {
+            let doc = &manifest.documents[id];
+            let original = cached.as_ref().map(|c| c.oid);
+            if original != oids[id] || doc.active != cached.is_some() {
+                entries.push((id, cached.clone()));
+            }
+        }
+        let visible: HashSet<_> = manifest.segments.iter().map(|s| s.id).collect();
+        let hidden_segments = head
+            .segments
+            .iter()
+            .filter(|s| !visible.contains(&s.id))
+            .cloned()
+            .collect();
+        Self {
+            entries,
+            hidden_segments,
+        }
+    }
+
+    fn restore(
+        &self,
+        directory: &Path,
+        manifest: &Manifest,
+        oids: &[Option<BlobId>],
+        validated: &[segment::Segment],
+    ) -> Option<Snapshot> {
+        let mut documents = Vec::with_capacity(manifest.documents.len());
+        for (doc, oid) in manifest.documents.iter().zip(oids) {
+            documents.push(if doc.active {
+                Some(CachedDocument {
+                    oid: (*oid)?,
+                    document: doc.clone(),
+                })
+            } else {
+                None
+            });
+        }
+        for (id, old) in &self.entries {
+            *documents.get_mut(*id)? = old.clone();
+        }
+        let metas = manifest
+            .segments
+            .iter()
+            .chain(&self.hidden_segments)
+            .map(|s| (s.id, s.clone()))
+            .collect();
+        validate_snapshot(
+            directory,
+            Snapshot {
+                documents,
+                segments: Vec::new(),
+            },
+            metas,
+            validated,
+        )
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -165,8 +242,17 @@ fn snapshot_path(directory: &Path, epoch: u64, tree: &str) -> PathBuf {
         .join(format!("{epoch:020}-{tree}.bin"))
 }
 
-fn state_for(directory: &Path, manifest: &Manifest) -> Result<Option<State>> {
-    Ok(read::<State>(&state_path(directory)).filter(|state| {
+fn state_for(directory: &Path, manifest: &Manifest) -> Result<Option<Published>> {
+    let path = state_path(directory);
+    let published = read::<Published>(&path).or_else(|| {
+        let mut state: State = read(&path)?;
+        if state.version != 4 {
+            return None;
+        }
+        state.version = CACHE_VERSION;
+        Some(Published { state, undo: None })
+    });
+    Ok(published.filter(|Published { state, .. }| {
         state.version == CACHE_VERSION
             && state.oids.len() == manifest.documents.len()
             && manifest.publication == Some(state.manifest)
@@ -176,6 +262,11 @@ fn state_for(directory: &Path, manifest: &Manifest) -> Result<Option<State>> {
                     && state.registries.get(&registry.count) == Some(&registry.digest)
             })
     }))
+}
+
+#[cfg(all(test, unix))]
+thread_local! {
+    static LAYER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn snapshot_for(
@@ -195,6 +286,8 @@ fn snapshot_for(
         if !state.roots.contains_key(&id) || !seen.insert(id.clone()) {
             return None;
         }
+        #[cfg(all(test, unix))]
+        LAYER_READS.set(LAYER_READS.get() + 1);
         let layer: Layer = read(&snapshot_path(directory, state.epoch, &id))?;
         if layer.root != manifest.root
             || layer.tree != id
@@ -221,6 +314,15 @@ fn snapshot_for(
         }
         next = layer.parent;
     }
+    validate_snapshot(directory, snapshot, metas, validated)
+}
+
+fn validate_snapshot(
+    directory: &Path,
+    mut snapshot: Snapshot,
+    mut metas: HashMap<u64, SegmentMeta>,
+    validated: &[segment::Segment],
+) -> Option<Snapshot> {
     let mut live = HashSet::new();
     for cached in snapshot.documents.iter().flatten() {
         let doc = &cached.document;
@@ -546,16 +648,19 @@ fn update(
         .flatten();
     let tree_id = manifest.git_tree.clone().context("missing Git tree")?;
     let head = manifest.git_head.clone().context("missing Git HEAD")?;
-    let mut state = cached.unwrap_or(State {
-        version: CACHE_VERSION,
-        epoch: next_segment_id(directory),
-        manifest: [0; 20],
-        oids: vec![None; manifest.documents.len()],
-        baseline: tree_id.clone(),
-        active: tree_id.clone(),
-        commits: HashMap::new(),
-        roots: HashMap::new(),
-        registries: HashMap::new(),
+    let Published { mut state, undo } = cached.unwrap_or_else(|| Published {
+        undo: None,
+        state: State {
+            version: CACHE_VERSION,
+            epoch: next_segment_id(directory),
+            manifest: [0; 20],
+            oids: vec![None; manifest.documents.len()],
+            baseline: tree_id.clone(),
+            active: tree_id.clone(),
+            commits: HashMap::new(),
+            roots: HashMap::new(),
+            registries: HashMap::new(),
+        },
     });
     let mut registry = manifest
         .registry
@@ -604,7 +709,6 @@ fn update(
     }
     state.registries.insert(registry.count, registry.digest);
     manifest.registry = Some(registry.clone());
-    state.oids.resize(manifest.documents.len(), None);
     let current_by_id: HashMap<_, _> = current.iter().map(|s| (ids[&s.path] as usize, s)).collect();
     let mut contents = InitialContents::default();
     let mut buffered = HashSet::new();
@@ -679,7 +783,18 @@ fn update(
         }
     }
     let repo = Repository::discover(&manifest.root)?;
-    let cached_base = snapshot_for(directory, &state, &tree_id, &manifest, validated);
+    // Both an overlay refresh and a new child commit can use the last
+    // publication. Other branches still resolve their own immutable layers.
+    let resolve = |id: &str| {
+        if id == state.active
+            && let (Some(undo), Some(old)) = (&undo, previous)
+            && let Some(snapshot) = undo.restore(directory, old, &previous_oids, validated)
+        {
+            return Some(snapshot);
+        }
+        snapshot_for(directory, &state, id, &manifest, validated)
+    };
+    let cached_base = resolve(&tree_id);
     let base_missing = cached_base.is_none();
     let mut base = cached_base.unwrap_or_default();
     // Prefer a known Git parent on branch switches. Otherwise skip directly
@@ -696,9 +811,7 @@ fn update(
     } else {
         None
     };
-    let mut prior_base = parent
-        .as_deref()
-        .and_then(|id| snapshot_for(directory, &state, id, &manifest, validated));
+    let mut prior_base = parent.as_deref().and_then(resolve);
     let tree = repo.find_tree(Oid::from_str(&tree_id)?)?;
     let workdir = repo
         .workdir()
@@ -965,6 +1078,7 @@ fn update(
     if !initial {
         manifest.generation += 1;
     }
+    let undo = OverlayUndo::capture(&base, &manifest, &working_oids);
     state.oids = working_oids;
     let encoded_manifest = manifest::encode(&manifest)?;
     manifest.publication = manifest::publication(&encoded_manifest);
@@ -1005,13 +1119,17 @@ fn update(
         };
         write(&snapshot_path(directory, state.epoch, &tree_id), &layer)?;
     }
-    write(&state_path(directory), &state)?;
+    let published = Published {
+        state,
+        undo: Some(undo),
+    };
+    write(&state_path(directory), &published)?;
     write_manifest_bytes(
         &directory.join(manifest::FILE_NAME),
         &encoded_manifest,
         durable,
     )?;
-    collect_garbage_with_state(directory, &manifest, &state)?;
+    collect_garbage_with_state(directory, &manifest, &published.state)?;
     Ok((manifest, indexed, reused, summary))
 }
 
@@ -1019,11 +1137,12 @@ pub(super) fn compacted(directory: &Path, manifest: &mut Manifest) -> Result<Vec
     let old = manifest::read(&directory.join(manifest::FILE_NAME))?;
     let encoded = manifest::encode(manifest)?;
     manifest.publication = manifest::publication(&encoded);
-    if let Some(mut state) = state_for(directory, &old)?
+    if let Some(mut published) = state_for(directory, &old)?
         && let Some(publication) = manifest.publication
     {
-        state.manifest = publication;
-        write(&state_path(directory), &state)?;
+        published.state.manifest = publication;
+        published.undo = None;
+        write(&state_path(directory), &published)?;
     }
     Ok(encoded)
 }
@@ -1031,7 +1150,7 @@ pub(super) fn compacted(directory: &Path, manifest: &mut Manifest) -> Result<Vec
 /// Writers hold write.lock; readers hold read.lock only while opening mmaps.
 /// Unix mappings survive unlink. Other platforms defer segment reclamation.
 pub(super) fn collect_garbage(directory: &Path, manifest: &Manifest) -> Result<()> {
-    let Some(state) = state_for(directory, manifest)? else {
+    let Some(Published { state, .. }) = state_for(directory, manifest)? else {
         return Ok(());
     };
     collect_garbage_with_state(directory, manifest, &state)
@@ -1105,6 +1224,78 @@ mod tests {
     }
 
     #[test]
+    fn overlay_undo_restores_hidden_segment_without_layer_reads() {
+        let (_temp, directory, mut index) = cached_index();
+        let root = index.manifest.root.clone();
+        let original = index.manifest.segments.clone();
+        let budget = "32".parse().unwrap();
+        let refresh = |index: &mut DiskIndex| {
+            super::super::refresh(index, Some(&directory), budget).unwrap();
+            assert_eq!(LAYER_READS.get(), 0);
+        };
+        LAYER_READS.set(0);
+        fs::write(root.join("x"), "new content").unwrap();
+        fs::write(root.join("y"), "untracked").unwrap();
+        refresh(&mut index);
+        let published = state_for(&directory, &index.manifest).unwrap().unwrap();
+        let undo = published.undo.unwrap();
+        assert_eq!(undo.entries.len(), 2);
+        assert_eq!(undo.hidden_segments, original);
+        fs::write(root.join("x"), "another edit").unwrap();
+        refresh(&mut index);
+        fs::remove_file(root.join("x")).unwrap();
+        refresh(&mut index);
+        fs::remove_file(root.join("y")).unwrap();
+        fs::write(root.join("x"), "original needle\n").unwrap();
+        refresh(&mut index);
+        assert_eq!(index.manifest.segments, original);
+        let published = state_for(&directory, &index.manifest).unwrap().unwrap();
+        assert!(published.undo.unwrap().entries.is_empty());
+    }
+
+    #[test]
+    fn explicit_compaction_invalidates_overlay_undo_until_next_refresh() {
+        let (_temp, directory, mut index) = cached_index();
+        let root = index.manifest.root.clone();
+        let original = index.manifest.segments.clone();
+        let budget = "32".parse().unwrap();
+        fs::write(root.join("y"), "extra content").unwrap();
+        super::super::refresh(&mut index, Some(&directory), budget).unwrap();
+        super::super::compact(&root, Some(&directory), false).unwrap();
+        let mut compacted = super::super::load(&root, Some(&directory)).unwrap();
+        assert_ne!(compacted.manifest.segments, original);
+        LAYER_READS.set(0);
+        fs::remove_file(root.join("y")).unwrap();
+        super::super::refresh(&mut compacted, Some(&directory), budget).unwrap();
+        assert_eq!(LAYER_READS.get(), 1);
+        assert_eq!(compacted.manifest.segments, original);
+        fs::write(root.join("x"), "new overlay").unwrap();
+        super::super::refresh(&mut compacted, Some(&directory), budget).unwrap();
+        assert_eq!(LAYER_READS.get(), 1);
+    }
+
+    #[test]
+    fn v4_replays_once_and_keeps_the_baseline() {
+        let (_temp, directory, mut index) = cached_index();
+        let mut old = state_for(&directory, &index.manifest)
+            .unwrap()
+            .unwrap()
+            .state;
+        old.version = 4;
+        write(&state_path(&directory), &old).unwrap();
+        LAYER_READS.set(0);
+        for contents in ["edited", "edited again"] {
+            fs::write(index.manifest.root.join("x"), contents).unwrap();
+            super::super::refresh(&mut index, Some(&directory), "32".parse().unwrap()).unwrap();
+            assert_eq!(LAYER_READS.get(), 1);
+        }
+        let published = state_for(&directory, &index.manifest).unwrap().unwrap();
+        assert_eq!(published.state.epoch, old.epoch);
+        assert_eq!(published.state.baseline, old.baseline);
+        assert!(published.undo.is_some());
+    }
+
+    #[test]
     fn unchanged_search_keeps_manifest_records_mapped() {
         let (_temp, directory, index) = cached_index();
         let mut query =
@@ -1142,14 +1333,14 @@ mod tests {
     #[test]
     fn publication_mismatch_and_interrupted_publish_disable_cache() {
         let (_temp, directory, index) = cached_index();
-        let mut state = state_for(&directory, &index.manifest).unwrap().unwrap();
+        let mut published = state_for(&directory, &index.manifest).unwrap().unwrap();
         let mut next = index.manifest.clone();
         next.generation += 1;
         next.publication = manifest::publication(&manifest::encode(&next).unwrap());
         assert!(state_for(&directory, &next).unwrap().is_none());
         // Model state published before the new active manifest.
-        state.manifest = next.publication.unwrap();
-        write(&state_path(&directory), &state).unwrap();
+        published.state.manifest = next.publication.unwrap();
+        write(&state_path(&directory), &published).unwrap();
         assert!(state_for(&directory, &index.manifest).unwrap().is_none());
         assert!(state_for(&directory, &next).unwrap().is_some());
     }
@@ -1157,7 +1348,10 @@ mod tests {
     #[test]
     fn registry_mismatch_and_same_id_different_segment_metadata_are_rejected() {
         let (_temp, directory, index) = cached_index();
-        let state = state_for(&directory, &index.manifest).unwrap().unwrap();
+        let state = state_for(&directory, &index.manifest)
+            .unwrap()
+            .unwrap()
+            .state;
         let tree = &state.active;
         let path = snapshot_path(&directory, state.epoch, tree);
         let mut snapshot: Layer = read(&path).unwrap();
@@ -1203,15 +1397,24 @@ mod tests {
         super::super::build(&root, Some(&directory), budget).unwrap();
         let original = super::super::load(&root, Some(&directory)).unwrap();
         let old_path = directory.join(&original.manifest.segments[0].lookup);
+        LAYER_READS.set(0);
         for version in 0..12 {
             fs::write(root.join("x"), format!("changed version {version}\n")).unwrap();
             commit();
             let mut current = super::super::load(&root, Some(&directory)).unwrap();
             super::super::refresh(&mut current, Some(&directory), budget).unwrap();
         }
+        assert_eq!(
+            LAYER_READS.get(),
+            0,
+            "child commits should reuse the active parent"
+        );
         assert!(old_path.exists(), "baseline must stay pinned");
         let current = super::super::load(&root, Some(&directory)).unwrap();
-        let state = state_for(&directory, &current.manifest).unwrap().unwrap();
+        let state = state_for(&directory, &current.manifest)
+            .unwrap()
+            .unwrap()
+            .state;
         let mut tree = state.active;
         for _ in 0..12 {
             let layer: Layer = read(&snapshot_path(&directory, state.epoch, &tree)).unwrap();

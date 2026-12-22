@@ -16,8 +16,23 @@ creates one delta even if the intervening commits have never been searched.
 A merge also needs only one comparison against the selected parent tree.
 
 Each layer stores the parent tree, sparse document replacements and deletions,
-and segment metadata for its replacements. Refresh resolves this chain into
-the active manifest. An unchanged search never walks history.
+and segment metadata for its replacements. Switching to another cached tree
+resolves its chain into the active manifest. An unchanged search never walks
+history.
+
+## Reusing the active tree
+
+The v5 `snapshots/state.bin` records the committed version of each document
+covered by O, including deletions. A missing committed version marks a
+worktree-only addition. It also records metadata for committed segments that
+are entirely hidden by O. Applying these entries to the previous manifest
+recovers the active committed view without reading any layer files. This
+works for edits, discards and new commits based on the active tree.
+
+The undo data is bound to the published manifest. Explicit compaction can
+change segment IDs, so it invalidates this data. The next refresh resolves
+the chain once and regenerates the entries. A valid v4 state follows the same
+upgrade path, preserving the epoch and retained trees.
 
 ## Content identity and publication
 
@@ -43,13 +58,14 @@ Refresh installs the verified view under the writer lock without a second search
 
 All observed trees and their referenced segments remain pinned until an explicit
 `coderg index` starts a new epoch. History can grow without a fixed disk limit.
-Refresh cost grows with chain depth and the retained GC root set. Automatic
+History switches scale with chain depth. Refresh still processes the active
+manifest and the retained GC root set. Automatic
 merging applies only to O when new extraction takes it above eight segments.
 Manual compaction can consolidate the current search view while preserving
 historical layers. Publication collects files unreachable from history and
 the active view.
 
-The v4 sidecar format replaces the eight-tree cache. Existing search manifests
+Existing search manifests
 remain readable. The first update with incompatible or invalid state starts a
 fresh epoch at the current tree. If a parent is unavailable, a complete mapping
 can be built directly from Git and the worktree.
