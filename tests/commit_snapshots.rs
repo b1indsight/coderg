@@ -312,7 +312,7 @@ fn subtree_diff_handles_absent_trees_and_untracked_content() {
 }
 
 #[test]
-fn legacy_git_manifest_migrates_and_stale_publication_state_is_rejected() {
+fn stale_publication_state_is_rejected() {
     let temp = repository();
     let root = temp.path();
     fs::write(root.join("x"), "original needle\n").unwrap();
@@ -321,15 +321,6 @@ fn legacy_git_manifest_migrates_and_stale_publication_state_is_rejected() {
     let directory = root.join(".coderg-index");
     let state_path = directory.join("snapshots/state.bin");
     let original_state = fs::read(&state_path).unwrap();
-    let mut legacy = manifest(root);
-    legacy.registry = None;
-    legacy.publication = None;
-    fs::write(
-        directory.join("manifest.bin"),
-        manifest_format::encode(&legacy).unwrap(),
-    )
-    .unwrap();
-    matches(root, "original", &["x"]);
     fs::write(root.join("x"), "updated needle\n").unwrap();
     commit(root);
     matches(root, "updated", &["x"]);

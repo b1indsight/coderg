@@ -28,7 +28,7 @@ fn manifest(root: &Path) -> manifest_format::Manifest {
 
 // Recreate an older multi-segment snapshot without depending on an old binary.
 // Each copy owns a disjoint subset of the original document IDs.
-fn legacy_segments(root: &Path, count: usize) {
+fn fragmented_segments(root: &Path, count: usize) {
     let directory = root.join(".coderg-index");
     let mut snapshot = manifest(root);
     assert_eq!(snapshot.segments.len(), 1);
@@ -211,7 +211,7 @@ fn deletion_binary_rename_restore_and_compaction_preserve_current_versions() {
     fs::write(root.path().join("b.txt"), "restored beta").unwrap();
     run(root.path(), &["search", "restored beta"]);
     run(root.path(), &["compact"]);
-    legacy_segments(root.path(), 3);
+    fragmented_segments(root.path(), 3);
     let before = fs::read(root.path().join(".coderg-index/manifest.bin")).unwrap();
     run(root.path(), &["compact", "--dry-run"]);
     assert_eq!(
@@ -271,13 +271,13 @@ fn concurrent_refreshes_publish_one_content_update() {
 }
 
 #[test]
-fn unchanged_small_legacy_index_keeps_its_segments_until_explicit_compaction() {
+fn unchanged_small_fragmented_index_keeps_its_segments_until_explicit_compaction() {
     let root = tempfile::tempdir().unwrap();
     for i in 0..35 {
         fs::write(root.path().join(format!("{i:02}.txt")), "legacy needle\n").unwrap();
     }
     run(root.path(), &["index"]);
-    legacy_segments(root.path(), 35);
+    fragmented_segments(root.path(), 35);
     let before = manifest(root.path());
     for args in [
         vec!["search", "--no-refresh", "-Fl", "legacy needle"],
@@ -327,7 +327,7 @@ fn small_rebuild_includes_the_new_delta_and_resets_accumulated_bytes() {
     assert!(bytes < LIMIT);
     // Valid encoded copies bring the cumulative delta size just below 8 MiB.
     // Fully obsolete deltas still count toward the rebuild budget for a small base.
-    legacy_segments(root.path(), ((LIMIT - 1) / bytes + 1) as usize);
+    fragmented_segments(root.path(), ((LIMIT - 1) / bytes + 1) as usize);
     let before = manifest(root.path());
     run(root.path(), &["search", "old_boundary_marker"]);
     assert_eq!(manifest(root.path()), before);

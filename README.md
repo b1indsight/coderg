@@ -23,8 +23,8 @@ letter pairs rank higher, with deterministic hash tie-breaking. See the
 [weighting rules](docs/letter-frequency-weights.md) and
 [index size comparison](docs/sparse-key-count.md#separator-weights).
 
-Index logic v7 preserves case and reuses existing v7 indexes. Search automatically
-rebuilds incompatible indexes, including experimental v8 indexes, unless
+Index v9 preserves case. Search automatically rebuilds indexes from earlier
+versions, including experimental v8 indexes, unless
 `--no-refresh` is set, in which case it rejects them. The [Chromium comparison](docs/chromium-ascii-folding.md)
 shows how folding ASCII case affected candidate counts and search latency.
 
@@ -55,10 +55,10 @@ coderg search -c 'TODO' /path/to/repository
 coderg stats /path/to/repository
 ```
 
-Manifests now use a compact binary format. Existing JSON indexes remain readable;
-rebuild with `coderg index` to use the new format immediately, or let the next
-manifest update migrate it. Use `coderg stats /path/to/repository --json` to inspect
-the records. See [format compatibility and the load benchmark](docs/manifest-format.md).
+Only the current binary index format is supported. Run `coderg index` to
+rebuild explicitly. JSON remains available for inspection through
+`coderg stats /path/to/repository --json`. See the
+[format and load benchmark](docs/manifest-format.md).
 
 The default index directory is `<root>/.coderg-index`. Normal `.gitignore`,
 `.ignore`, and global Git ignore rules are respected. Hidden source files are
@@ -228,7 +228,7 @@ coderg with ripgrep 16.0.0 on unchanged source trees. Each cell sums the
 median times of six file-list queries in milliseconds. Coderg used existing
 indexes with default refresh enabled. Initial indexing time is excluded.
 
-| Corpus | main (`bf85557`) | Unweighted separators (v5) | Current default (v7) | rg |
+| Corpus | main (`bf85557`) | Unweighted separators (v5) | Weighted separators (v7) | rg |
 | --- | ---: | ---: | ---: | ---: |
 | vLLM | 232.05 | 227.00 | 231.14 | 594.05 |
 | Chromium | 1,393.69 | 1,077.18 | 1,024.41 | 53,119.38 |
@@ -274,7 +274,7 @@ report regeneration and local output management.
 
 Search maps binary manifest records and decodes only the header and segment directory.
 Full metadata decoding is deferred until an update or maintenance operation.
-Legacy manifests remain readable; see [manifest format](docs/manifest-format.md).
+See the [manifest format](docs/manifest-format.md) for details.
 
 Git caches retain deltas since the last committed merge. Run `coderg index`
 to start a new epoch and rebuild from scratch.

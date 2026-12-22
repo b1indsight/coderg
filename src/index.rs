@@ -28,11 +28,9 @@ mod bulk;
 #[cfg(target_os = "macos")]
 pub(crate) mod events;
 
-#[path = "index/snapshots.rs"]
 mod snapshots;
 
-// Keep compatibility with the original v7 separator-weighted 3–24 byte index.
-const VERSION: u32 = 7;
+const VERSION: u32 = 9;
 // Small snapshots do not amortize the parallel walker's worker startup and
 // shutdown costs. This hint only selects how to walk; every file is checked.
 const MAX_SERIAL_WALK_FILES: usize = 512;
@@ -308,7 +306,7 @@ fn same_publication(directory: &Path, loaded: &Manifest) -> Result<bool> {
         File::open(path)?.read_exact(&mut header)?;
         return Ok(manifest::publication(&header) == Some(identity));
     }
-    Ok(manifest::read(&path)? == *loaded)
+    Ok(false)
 }
 
 fn same_identity(manifest: &Manifest, identity: &Option<git_state::GitIdentity>) -> bool {
@@ -624,11 +622,7 @@ pub fn load_for_search(path: &Path, requested_index_dir: Option<&Path>) -> Resul
     let root = resolve_root(path)?;
     let directory = resolve_index_dir(&root, requested_index_dir);
     let _reader = snapshots::reader_lock(&directory)?;
-    let Some((manifest, mapped)) =
-        manifest::view::View::open(&directory.join(manifest::FILE_NAME))?
-    else {
-        return load_under_reader_lock(&root, &directory);
-    };
+    let (manifest, mapped) = manifest::view::View::open(&directory.join(manifest::FILE_NAME))?;
     if manifest.version != VERSION || manifest.root != root {
         bail!("index format or root mismatch; rebuild the index");
     }
@@ -803,11 +797,7 @@ fn write_manifest_bytes(path: &Path, bytes: &[u8], durable: bool) -> Result<()> 
     if durable {
         File::open(parent)?.sync_all()?;
     }
-    match fs::remove_file(path.with_extension("json")) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
-    }
+    Ok(())
 }
 
 fn writer_lock(index_dir: &Path) -> Result<File> {
@@ -967,10 +957,7 @@ pub fn stats(path: &Path, requested_index_dir: Option<&Path>) -> Result<Stats> {
     let _reader = snapshots::reader_lock(&directory)?;
     let index = load_under_reader_lock(&root, &directory)?;
     let index_dir = directory;
-    let mut index_bytes = fs::metadata(manifest::resolve_path(
-        &index_dir.join(manifest::FILE_NAME),
-    )?)?
-    .len();
+    let mut index_bytes = fs::metadata(index_dir.join(manifest::FILE_NAME))?.len();
     for segment in &index.manifest.segments {
         index_bytes += fs::metadata(index_dir.join(&segment.lookup))?.len();
         index_bytes += fs::metadata(index_dir.join(&segment.postings))?.len();
@@ -1208,7 +1195,7 @@ mod tests {
     #[test]
     fn read_failure_keeps_published_index_and_cancels_workers() {
         let directory = tempfile::tempdir().unwrap();
-        let manifest = directory.path().join("manifest.json");
+        let manifest = directory.path().join(manifest::FILE_NAME);
         fs::write(&manifest, "previous manifest").unwrap();
         let result = extract_files(
             directory.path(),
@@ -1231,7 +1218,7 @@ mod tests {
         fs::write(root.path().join(".ignore"), "*.skip\n!keep.skip\n").unwrap();
         for path in [
             ".git/config",
-            "custom-index/manifest.json",
+            "custom-index/manifest.bin",
             ".hidden/source.rs",
             "nested/source.rs",
             "nested/hidden.skip",

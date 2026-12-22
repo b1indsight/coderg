@@ -84,8 +84,8 @@ impl Cursor<'_> {
 }
 
 impl View {
-    pub fn open(path: &Path) -> Result<Option<(Manifest, Self)>> {
-        let file = File::open(resolve_path(path)?)?;
+    pub fn open(path: &Path) -> Result<(Manifest, Self)> {
+        let file = File::open(path)?;
         let metadata = file.metadata()?;
         let len = metadata.len();
         if len == 0 || len > 1_073_741_824 {
@@ -102,16 +102,13 @@ impl View {
             (&file).read_to_end(&mut bytes)?;
             bytes
         };
-        let (mut at, registry) = if bytes.starts_with(CACHE_MAGIC) {
-            let payload = bytes.get(28..).context("truncated manifest identity")?;
-            let (registry, used): (Option<RegistryIdentity>, usize) =
-                bincode::serde::decode_from_slice(payload, config())?;
-            (28 + used, registry)
-        } else if bytes.starts_with(MAGIC) {
-            (8, None)
-        } else {
-            return Ok(None); // Legacy JSON and unsupported headers use the full reader.
-        };
+        if !bytes.starts_with(MAGIC) {
+            bail!("unsupported manifest header; rebuild the index");
+        }
+        let payload = bytes.get(28..).context("truncated manifest identity")?;
+        let (registry, used): (Option<RegistryIdentity>, usize) =
+            bincode::serde::decode_from_slice(payload, config())?;
+        let mut at = 28 + used;
         let (header, used): (Header, usize) =
             bincode::serde::decode_from_slice(&bytes[at..], config())?;
         at += used;
@@ -150,7 +147,7 @@ impl View {
             documents: Vec::new(),
             segments,
         };
-        Ok(Some((
+        Ok((
             manifest,
             Self {
                 #[cfg(target_os = "macos")]
@@ -160,7 +157,7 @@ impl View {
                 source_count,
                 documents,
             },
-        )))
+        ))
     }
 
     pub fn materialize(&self) -> Result<Manifest> {

@@ -22,7 +22,7 @@ history.
 
 ## Reusing the active tree
 
-The `snapshots/state.bin` format introduced in v5 records the committed version of each document
+The `snapshots/state.bin` file (cache version 8) records the committed version of each document
 covered by O, including deletions. A missing committed version marks a
 worktree-only addition. It also records metadata for committed segments that
 are entirely hidden by O. Applying these entries to the previous manifest
@@ -31,8 +31,8 @@ works for edits, discards and new commits based on the active tree.
 
 The undo data is bound to the published manifest. Explicit compaction can
 change segment IDs, so it invalidates this data. The next refresh resolves
-the chain once and regenerates the entries. A valid v4 state follows the same
-upgrade path, preserving the epoch and retained trees.
+the chain once and regenerates the entries. An incompatible cache starts a new
+epoch on the next update. Indexes predating v9 require a rebuild.
 
 ## Content identity and publication
 
@@ -94,8 +94,7 @@ The target applies to live W bytes. See [threshold measurements](workspace-byte-
 Write the standalone snapshot, state and active manifest before unlinking
 obsolete files. The collector protects active segments, committed snapshot
 references and overlay undo data. In particular, an entire committed segment
-may be hidden by uncommitted changes. Legacy caches with additional
-`.view.bin` checkpoints collapse to a standalone root on their next refresh.
+may be hidden by uncommitted changes.
 An unchanged search does not initiate collection.
 
 O merges separately after new extraction takes it above eight segments.

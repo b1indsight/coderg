@@ -24,24 +24,6 @@ fn small_index_commits_promote_and_rollbacks_reuse_snapshot_segments() {
     assert_eq!(manifest_a["segments"].as_array().unwrap().len(), 1);
     let tree_a = manifest_a["git_tree"].as_str().unwrap().to_owned();
 
-    // Active legacy manifests remain readable. The old unverified tree-cache
-    // directory is unrelated to the new content-verified snapshot cache.
-    let binary = root.path().join(".coderg-index/manifest.bin");
-    let records = manifest_format::read(&binary).unwrap();
-    fs::create_dir_all(root.path().join(".coderg-index/manifests")).unwrap();
-    fs::write(
-        root.path()
-            .join(format!(".coderg-index/manifests/{tree_a}.bin")),
-        manifest_format::encode(&records).unwrap(),
-    )
-    .unwrap();
-    fs::write(
-        binary.with_extension("json"),
-        serde_json::to_vec_pretty(&records).unwrap(),
-    )
-    .unwrap();
-    fs::remove_file(binary).unwrap();
-
     git(root.path(), &["commit", "--allow-empty", "-m", "same tree"]);
     let same_tree_commit = coderg(root.path(), &["search", "-F", "old needle"]);
     assert!(same_tree_commit.status.success());

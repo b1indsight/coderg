@@ -87,7 +87,7 @@ pub fn automatic_plan(directory: &Path, manifest: &Manifest) -> Result<Vec<u64>>
         .collect::<Result<Vec<_>>>()?;
     let middle_bytes = sizes.iter().map(|(bytes, _, _)| bytes).sum::<u64>();
     if middle_bytes >= full_compaction_threshold(base_bytes) {
-        // Bound fan-in for legacy indexes with many segments. Reduce M first
+        // Bound fan-in for indexes with many segments. Reduce M first
         // if necessary; normal two-generation updates generally have <= 9.
         return Ok(manifest
             .segments
@@ -191,7 +191,7 @@ pub fn merge(
     Ok(summary)
 }
 
-/// Finish explicit compaction of a small base with one segment, even for legacy
+/// Finish explicit compaction of a small base with one segment, even for
 /// manifests exceeding the cursor limit. Intermediate outputs stay unpublished.
 pub fn merge_to_base(
     directory: &Path,
@@ -379,12 +379,12 @@ mod tests {
     }
 
     #[test]
-    fn merge_legacy_and_packed_lists_filters_superseded_ids() -> Result<()> {
+    fn merge_packed_lists_filters_superseded_ids() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path();
-        let legacy = segment::write_legacy(root, 1, (0..512).map(|id| (7, id)).collect())?;
+        let first = segment::write_sorted(root, 1, 1, (0..512).map(|id| Ok((7, id))))?;
         let packed = segment::write_sorted(root, 2, 1, (0..256).map(|id| Ok((9, id))))?;
-        let mut snapshot = manifest(root, vec![legacy, packed]);
+        let mut snapshot = manifest(root, vec![first, packed]);
         snapshot.documents = (0..512)
             .map(|id| Document {
                 path: format!("doc-{id}").into(),

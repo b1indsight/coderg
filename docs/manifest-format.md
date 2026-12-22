@@ -1,44 +1,28 @@
 # Manifest 二进制格式
 
-可选内容身份格式新增 `CDRGMF02`：8 字节头、20 字节 payload 校验和、
-bincode payload。校验和同时用作发布身份，payload 新增文档注册表身份。
-新版本仍读 `CDRGMF01` 和旧 JSON，非快照路径仍写 v1；旧二进制读取 v2 需要重建索引。
-普通索引继续写入兼容的 v1 布局。下文为 v1 引入时的设计和测量。
+当前索引版本为 v9。Git 和普通目录都使用 `manifest.bin`，由 8 字节格式头
+`CDRGMF02`、20 字节 payload 校验和及 bincode 2 小端定长 payload 组成。
+校验和同时标识本次发布。Git 快照另含文档注册表身份。
+[manifest.rs](../src/manifest.rs) 定义字段顺序，修改字段顺序或类型时必须升级格式头。
+完整解码限制为 1 GiB，并拒绝未知格式头、校验失败、截断或尾随数据。
 
-普通搜索现使用 v1/v2 的记录视图，Unix 下 mmap，仅反序列化头部与段目录；通过记录偏移访问文档，
-不完整构造 manifest。默认 refresh 直接比较映射中的文件元数据，无变化时不完整解码或计算 payload
-校验和。需要更新、复用快照或执行统计/维护时，才进入完整解码与校验路径。格式本身没有再次升级。
-记录视图仍需一次 O(N) 的布局扫描；并非 O(1) 加载，也没有把完整校验移到后台执行。
+查询通过记录偏移访问文档。Unix 下使用 mmap，加载时解析头部和段目录，
+并做一次 O(N) 布局扫描。未变化的搜索直接比较映射中的文件元数据。
+更新、复用快照、统计和维护需要完整解码并校验 payload。
 
-当前索引逻辑 v7 使用分隔符加权，保留全部三元组及 4–24 字节稀疏片段。其他逻辑版本需要重建。
-`CDRGMF01` 封装和段字节格式不变。下文 v4 兼容性描述属于更新前基线。
-见[字母频率权重](letter-frequency-weights.md)。
+索引保留全部三元组和 4–24 字节稀疏片段，使用[分隔符加权](letter-frequency-weights.md)。
+段只支持 `CODERGL5` lookup 和 `CODERGP6` postings。
+详见[段编码](implemented-optimizations.md#41-排序分块和压缩)。
 
-[分块位压缩](implemented-optimizations.md#41-排序分块和压缩)单独将新 postings 文件升至 `CODERGP6`，兼容读取 `CODERGP4` 和 `CODERGP5`。随后[按块选择内联 ID 编码](implemented-optimizations.md#41-排序分块和压缩)将新 lookup 文件升至 `CODERGL5`，兼容读取 `CODERGL4`。这两次调整均未改变 manifest 和索引逻辑版本。
-
-截至 2026-09-10，当前活动快照写入 `manifest.bin`，编码为 8 字节格式头
-`CDRGMF01` 加 bincode 2 的 Serde 编码，采用小端序和定长整数。
-字段顺序由 [manifest.rs](../src/manifest.rs) 定义；变更字段顺序或类型时必须升级
-格式头。解码限制为 1 GiB，并拒绝未知格式头、截断数据和尾随数据。
-
-该二进制格式已在 main `0ab2294` 基线实现。分代更新分支没有再次改变 schema；
-索引逻辑版本和 lookup/postings 段格式仍为 v4。当前的大小阈值、回退和维护规则
-见[索引更新设计](generational-index-refresh.md)，不能从格式版本推断维护策略。
-
-不再写入或切换 `manifests/<tree>.bin` / `.json` 历史树缓存，已有文件暂不回收。
-活动旧 `manifest.json` 仍可读取：仅当 `manifest.bin` 不存在时尝试旧 JSON；
-二进制存在但损坏时不会回退到过期 JSON。默认搜索在加载失败时尝试从源码重建，
-`--no-refresh` 则报告错误；加载后读取 postings 的错误不保证自动修复。
-
-读取本身不改写索引。显式 `index` 可立即重建，或等待下一次需要写入 manifest 时
-升级。成功原子发布二进制后删除对应活动旧 JSON。旧到不支持二进制格式的 coderg
-无法直接读取该快照；同为 `CDRGMF01`/v4 的 main 基线仍兼容当前编码。
+旧索引需要重建。普通搜索在加载失败时尝试从源码重建，`--no-refresh` 会报错。
+也可以运行 `coderg index` 主动重建。程序不再读取或迁移 `manifest.json`。
+加载后读取 postings 时遇到错误仍可能需要手动重建。
 
 构建、刷新和实际 compact 持有 OS `write.lock`。不可变段写完后，manifest 在
 唯一临时文件中编码并通过 `NamedTempFile::persist` 原子替换。
 小库增量、8 MiB 阈值重建和身份推进仅 flush 后替换，系统崩溃可能需要重建缓存；
 小库重建跨过 32 MiB 时同步最终 B。大库更新、显式 index 和 compact 同步文件，
-Unix 下也同步相关目录。不可变旧段暂留给已有读者，GC 尚未实现。
+Unix 下也同步相关目录。Git 快照发布后会回收失去引用的文件，详见[快照回收策略](commit-snapshots.md)。
 
 需要检查内容时，可以导出 JSON，索引本身不会被改写：
 
@@ -49,7 +33,7 @@ coderg stats /path/to/repository --json
 `stats --json` 输出完整 manifest 记录，包含文档、文件元数据及段信息。
 默认 `stats` 输出统计摘要，另含 B/M 大小、段数、`generational` 和维护提示；
 小库 M 字段指累计增量。摘要与完整 manifest JSON 是不同接口。
-统一 Rust benchmark 读取新旧格式；历史实验目录内保存的脚本快照不变。
+统一 Rust benchmark 只读取当前格式。
 
 以下是二进制格式引入时的历史测量，不是分代更新分支的新增收益。
 独立加载 benchmark 在同一组记录上比较 JSON 与二进制，每轮交替先后顺序，
@@ -60,7 +44,7 @@ coderg stats /path/to/repository --json
 cargo bench --bench suite
 ```
 
-新入口从配置语料构建索引，测量生产搜索路径的 View::open 加载，旧格式回退完整读取；详见 [benchmark 指南](../benches/README.md)。测试使用热文件缓存，结果不包含进程
+新入口从配置语料构建索引，测量生产搜索路径的 View::open 加载，详见 [benchmark 指南](../benches/README.md)。测试使用热文件缓存，结果不包含进程
 启动、索引段映射和工作区刷新。
 
 [vLLM 实测](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/vllm-binary-manifest-2026-09-09.md)：读取加解析
