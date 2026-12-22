@@ -985,7 +985,7 @@ mod tests {
         documents.extend([long.as_bytes().to_vec(), b"x".to_vec(), b"".to_vec()]);
         let indexed: Vec<_> = documents
             .iter()
-            .map(|doc| ngram::hashes_for_document(&doc.to_ascii_lowercase()))
+            .map(|doc| ngram::hashes_for_document(doc))
             .collect();
         for (pattern, ignore_case, fixed) in [
             ("AsyncMock".to_owned(), true, false),
