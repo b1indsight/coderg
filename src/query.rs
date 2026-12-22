@@ -18,9 +18,15 @@ const MAX_INITIAL_CLASS_VARIANTS: usize = 16;
 /// Union of literal branches, each requiring the intersection of its grams.
 pub type GramGroup = Vec<Vec<ngram::GramHash>>;
 
+#[cfg(test)]
+pub fn literal_strategies(pattern: &str, ignore_case: bool) -> Result<Vec<GramGroup>> {
+    Ok(search_plan(pattern, ignore_case)?.0)
+}
+
 /// Intersect groups, union branches within a group, intersect grams within a
 /// branch. An empty plan means there is no safe index filter.
-pub fn literal_strategies(pattern: &str, ignore_case: bool) -> Result<Vec<GramGroup>> {
+/// The optional literal must occur in every matching line.
+pub fn search_plan(pattern: &str, ignore_case: bool) -> Result<(Vec<GramGroup>, Option<Vec<u8>>)> {
     let hir = ParserBuilder::new()
         .case_insensitive(ignore_case)
         .multi_line(true)
@@ -29,14 +35,23 @@ pub fn literal_strategies(pattern: &str, ignore_case: bool) -> Result<Vec<GramGr
         .parse(pattern)
         .with_context(|| format!("invalid regular expression {pattern:?}"))?;
     let mut strategies = Vec::new();
-    for literals in required_literal_groups(&hir) {
+    let mut required = None;
+    for mut literals in required_literal_groups(&hir) {
         let covers: Vec<_> = literals
             .iter()
             .map(|literal| ngram::covering_hashes(literal, MAX_INDEX_LOOKUPS))
             .collect();
         push_strategy(covers, &mut strategies);
+        // Only a singleton OR group guarantees one literal on every branch.
+        if let [literal] = literals.as_slice()
+            && required
+                .as_ref()
+                .is_none_or(|prev: &Vec<u8>| prev.len() < literal.len())
+        {
+            required = literals.pop();
+        }
     }
-    Ok(strategies)
+    Ok((strategies, required))
 }
 
 type LiteralGroup = Vec<Vec<u8>>;
@@ -429,6 +444,15 @@ mod tests {
     fn unbounded_prefix_can_use_suffix() {
         let strategies = literal_strategies(".*needle", false).unwrap();
         assert!(strategies.iter().any(|strategy| !strategy.is_empty()));
+    }
+
+    #[test]
+    fn case_sensitive_plans_keep_distinct_index_keys() {
+        let upper = fixed_strategy(b"Browser");
+        let lower = fixed_strategy(b"browser");
+        assert_ne!(upper, lower);
+        assert_eq!(literal_strategies("Browser", false).unwrap(), upper);
+        assert_eq!(literal_strategies("browser", false).unwrap(), lower);
     }
 
     #[test]

@@ -23,8 +23,10 @@ letter pairs rank higher, with deterministic hash tie-breaking. See the
 [weighting rules](docs/letter-frequency-weights.md) and
 [index size comparison](docs/sparse-key-count.md#separator-weights).
 
-Index logic v7 reuses existing v7 indexes. Search automatically rebuilds
-incompatible indexes unless `--no-refresh` is set, in which case it rejects them.
+Index logic v7 preserves case and reuses existing v7 indexes. Search automatically
+rebuilds incompatible indexes, including experimental v8 indexes, unless
+`--no-refresh` is set, in which case it rejects them. The [Chromium comparison](docs/chromium-ascii-folding.md)
+shows how folding ASCII case affected candidate counts and search latency.
 
 ## Install
 
