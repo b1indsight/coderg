@@ -12,7 +12,7 @@ It follows the design described in Cursor's
   the original files, so hash collisions and index heuristics cannot create
   incorrect matches;
 - immutable base and delta segments update only changed files;
-- Git searches retain the initial tree, observed commit deltas and a worktree
+- Git searches use a committed root, subsequent commit deltas and a worktree
   overlay. Commits can reuse previously indexed bytes.
 - outside committed Git repositories, small bases rebuild at 8 MiB of accumulated deltas; bases of at least 32 MiB
   use B/M generations with a 25% merge threshold.
@@ -88,13 +88,13 @@ document points to the segment containing its current version, so postings
 from older versions are ignored. A normal edit creates one batched delta;
 committing already-indexed content can reuse the postings by reference.
 
-With a committed Git HEAD, the first tree stays pinned. Each newly observed
+With a committed Git HEAD, each newly observed
 tree adds a sparse delta against a known parent or the last observed tree.
 Searches reuse the flattened view until HEAD or the worktree changes.
 When workspace bytes exceed the current baseline, refresh merges oldest
 segments first with a 30% workspace reduction target. An oldest segment at
-70% of the baseline rolls into a new baseline. Up to eight query checkpoints
-are retained independently of the original commit deltas.
+70% of the baseline rolls into a new baseline. A merge publishes a standalone committed snapshot and retires the preceding
+cache history. Revisiting an older tree may require extracting changed files.
 See [commit snapshots](docs/commit-snapshots.md) for retention and recovery.
 
 ### Maintenance without a committed Git HEAD
@@ -276,6 +276,6 @@ Search maps binary manifest records and decodes only the header and segment dire
 Full metadata decoding is deferred until an update or maintenance operation.
 Legacy manifests remain readable; see [manifest format](docs/manifest-format.md).
 
-Git repositories retain all observed commit layers within an index epoch.
-Run `coderg index` to start a new baseline and discard previous history.
+Git caches retain deltas since the last committed merge. Run `coderg index`
+to start a new epoch and rebuild from scratch.
 See [commit snapshots](docs/commit-snapshots.md) for details.

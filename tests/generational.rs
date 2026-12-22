@@ -111,14 +111,19 @@ fn changed_head_with_dirty_worktree_updates_both_committed_and_uncommitted_files
     matched(root.path(), "committed unique", &["x.txt"]);
     matched(root.path(), "dirty unique", &["y.txt"]);
     assert_eq!(manifest(root.path()).segments.len(), 2);
-    // Both active files changed, so the old segment is held by the commit
-    // snapshot rather than searched as part of the active workspace view.
+    // B rolled forward. Undo must restore y from the new B after GC.
+    #[cfg(unix)]
     assert!(
-        root.path()
+        !root
+            .path()
             .join(".coderg-index")
             .join(&base.lookup)
             .exists()
     );
+    git(root.path(), &["restore", "y.txt"]);
+    run(root.path(), &["search", "base y"]);
+    matched(root.path(), "base y", &["y.txt"]);
+    matched(root.path(), "committed unique", &["x.txt"]);
     assert!(
         root.path()
             .join(".coderg-index/snapshots/state.bin")

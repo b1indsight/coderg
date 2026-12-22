@@ -9,7 +9,7 @@ within an index epoch. Non-Git and unborn repositories keep the B/M policy.
 
 ## Observed history
 
-The state maps observed commit IDs to trees. Identical trees share a layer.
+The state maps retained commit IDs to trees. Identical trees share a layer.
 For a new tree, prefer the first Git parent with an observed commit ID, falling
 back to the previous active tree. For example, searching C0 and then C100
 creates one delta even if the intervening commits have never been searched.
@@ -56,15 +56,24 @@ Refresh installs the verified view under the writer lock without a second search
 
 ## Retention and maintenance
 
-All observed trees and their referenced segments remain pinned until an explicit
-`coderg index` starts a new epoch. History can grow without a fixed disk limit.
-Refresh still processes the active manifest and retained GC roots.
+Between merges, the cache retains the committed root and subsequent tree
+deltas. An automatic W merge or B rollover replaces that history with one
+parentless snapshot of the current committed tree. The snapshot records all
+surviving B and W segments. Unmerged files are reused in place. The registry
+keeps stable document IDs. Commit mappings and registry digests for retired
+trees are discarded. The observed commit count in `stats` covers retained
+mappings only.
 
-### Workspace checkpoints
+On a revisit outside the retained history, Git tree diff against an available
+tree identifies changed versions to extract. This trades some zero-extraction
+rollbacks for actual disk reclamation. There is no fixed disk ceiling between
+merges. For example, repeated edits to one file can leave few live segments
+while historical versions accumulate.
+
+### Workspace merges
 
 The byte policy uses the combined lookup and postings lengths of live
-committed segments. B is the current query baseline. The original Git tree
-and its files stay pinned for historical searches.
+committed segments. B is the current query baseline.
 
 - When W exceeds 100% of B, merge from the oldest end of W. A merged prefix
   keeps its age. Each batch includes at most 32 inputs. Stop when W has
@@ -74,33 +83,25 @@ and its files stay pinned for historical searches.
 - Independently, when the oldest segment reaches 70% of B, merge that
   segment with the live baseline to publish a new B and finish this pass.
   If no baseline document survives, the oldest segment becomes B directly.
-- Apply O after maintenance. A worktree-only edit or a cached checkpoint hit
+- Apply O after maintenance. A worktree-only edit or a cached root hit
   does not repeat the merge. Rebuilding a cold historical view can run
   multiple synchronous batches.
 
-The target applies to W in the active view. Retained history, previous
-checkpoints and intermediate merge outputs can increase total disk usage.
-See [threshold measurements](workspace-byte-policy.md).
+The target applies to live W bytes. See [threshold measurements](workspace-byte-policy.md).
 
-A checkpoint in `snapshots/<epoch>-<tree>.view.bin` stores the complete
-committed mapping and segment references. The original tree delta remains
-independent. When resolving an old tree, the reader can stop at a checkpoint
-on its parent chain. An invalid checkpoint falls back to the original layers.
-The v7 state records the baseline ID, byte size and W order for the active
-view and up to eight checkpoints in creation order. A ninth evicts
-the oldest checkpoint. An evicted tree can be reconstructed from its deltas.
-This limits the count of derived views, not their total bytes.
+### Publication and collection
 
-Automatic O merging remains independent and runs when new extraction takes
-it above eight segments. Manual compaction can consolidate the current search
-view while preserving historical layers. GC retains files referenced by the
-active manifest, overlay undo entries, immutable history or cached checkpoints.
+Write the standalone snapshot, state and active manifest before unlinking
+obsolete files. The collector protects active segments, committed snapshot
+references and overlay undo data. In particular, an entire committed segment
+may be hidden by uncommitted changes. Legacy caches with additional
+`.view.bin` checkpoints collapse to a standalone root on their next refresh.
+An unchanged search does not initiate collection.
 
-Existing v6 state keeps its checkpoints and initializes the byte layout on
-refresh. Existing v5 state upgrades with an empty checkpoint list. Search manifests
-remain readable. The first update with incompatible or invalid state starts a
-fresh epoch at the current tree. If a parent is unavailable, a complete mapping
-can be built directly from Git and the worktree.
+O merges separately after new extraction takes it above eight segments.
+Manual compaction of a verified clean view can also replace the committed
+root. A manual merge containing dirty versions keeps the original committed
+mapping for undo. Invalid state starts a new epoch on refresh.
 
 Readers hold read.lock while opening immutable mmaps; Unix readers survive later unlink.
 Other platforms defer segment deletion. Corrupt or missing optional state disables reuse

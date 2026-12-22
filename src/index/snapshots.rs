@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 type BlobId = [u8; 20];
 const CACHE_VERSION: u32 = 7;
-const MAX_CHECKPOINTS: usize = 8;
 const TRIGGER: u64 = 100;
 const REDUCTION: u64 = 30;
 const PROMOTION: u64 = 70;
@@ -117,7 +116,7 @@ struct State {
 struct Published {
     state: State,
     undo: Option<OverlayUndo>,
-    // FIFO of derived query views. The underlying delta chain is independent.
+    // Legacy v6/v7 views are folded into one standalone root on refresh.
     checkpoints: Vec<Checkpoint>,
     layouts: HashMap<String, Layout>,
 }
@@ -412,6 +411,9 @@ fn resolve_chain(
         }
         for meta in layer.segments {
             metas.entry(meta.id).or_insert(meta);
+        }
+        if layer.parent.is_none() {
+            snapshot.checkpoint = Some(id);
         }
         next = layer.parent;
     }
@@ -788,8 +790,8 @@ impl Layout {
     }
 }
 
-// Compact only the committed mapping. Original layers remain independently
-// replayable if this derived checkpoint is evicted.
+// Compact only the committed mapping. A successful merge starts a new
+// history chain, independent of both the inputs and the worktree overlay.
 fn workspace_view(
     directory: &Path,
     manifest: &Manifest,
@@ -880,8 +882,8 @@ fn update(
     let Published {
         mut state,
         undo,
-        mut checkpoints,
-        mut layouts,
+        checkpoints,
+        layouts,
     } = cached.unwrap_or_else(|| Published {
         checkpoints: Vec::new(),
         layouts: HashMap::new(),
@@ -1231,7 +1233,9 @@ fn update(
         .cloned()
         .collect();
     base.segments.sort_unstable_by_key(|s| s.id);
-    let mut history = None;
+    // Also reclaim redundant views written by older versions. Even on a
+    // dirty worktree the replacement root must describe the committed tree.
+    let mut replace_history = !checkpoints.is_empty();
     let mut layout = base
         .checkpoint
         .as_ref()
@@ -1248,39 +1252,8 @@ fn update(
         for meta in &view.segments {
             metas.entry(meta.id).or_insert_with(|| meta.clone());
         }
-        // Store a complete committed mapping so descendants can stop walking
-        // at this tree even after an older checkpoint has been evicted.
-        let checkpoint = Layer {
-            root: manifest.root.clone(),
-            tree: tree_id.clone(),
-            parent: None,
-            registry: registry.clone(),
-            changes: view
-                .documents
-                .iter()
-                .enumerate()
-                .filter(|(_, d)| d.is_some())
-                .map(|(id, d)| (id, d.clone()))
-                .collect(),
-            segments: view.segments.clone(),
-        };
-        write(
-            &checkpoint_path(directory, state.epoch, &tree_id),
-            &checkpoint,
-        )?;
-        checkpoints.retain(|c| c.tree != tree_id);
-        checkpoints.push(Checkpoint {
-            tree: tree_id.clone(),
-            files: view
-                .segments
-                .iter()
-                .flat_map(|s| [s.lookup.clone(), s.postings.clone()])
-                .collect(),
-        });
-        if checkpoints.len() > MAX_CHECKPOINTS {
-            checkpoints.remove(0);
-        }
-        history = Some(std::mem::replace(&mut base, view));
+        base = view;
+        replace_history = true;
     }
 
     for document in &mut manifest.documents {
@@ -1362,7 +1335,7 @@ fn update(
     } else {
         compaction::Summary::default()
     };
-    // Publish the query view separately from the immutable tree delta.
+    // Keep O out of the historical mapping, including on a merge.
     manifest.source_state = current;
     if !initial {
         manifest.generation += 1;
@@ -1376,47 +1349,51 @@ fn update(
         .context("missing publication identity")?;
     state.active.clone_from(&tree_id);
     state.commits.insert(head, tree_id.clone());
-    if base_missing {
-        let mut base = history.unwrap_or(base);
-        let mut changes: Vec<_> = changes
-            .into_keys()
-            .map(|id| (id, base.documents[id].take()))
-            .filter(|(_, value)| inherited.is_some() || value.is_some())
-            .collect();
-        changes.sort_unstable_by_key(|(id, _)| *id);
-        let introduced: HashSet<_> = changes
-            .iter()
-            .filter_map(|(_, value)| {
-                let doc = &value.as_ref()?.document;
-                doc.searchable.then_some(doc.segment_id)
-            })
-            .collect();
-        base.segments.retain(|meta| introduced.contains(&meta.id));
-        state.roots.insert(
-            tree_id.clone(),
-            base.segments
-                .iter()
-                .flat_map(|s| [s.lookup.clone(), s.postings.clone()])
-                .collect(),
-        );
-        let layer = Layer {
-            root: manifest.root.clone(),
-            tree: tree_id.clone(),
-            parent: inherited,
-            registry,
-            changes,
-            segments: base.segments,
-        };
-        write(&snapshot_path(directory, state.epoch, &tree_id), &layer)?;
-    }
-    layouts.retain(|tree, _| checkpoints.iter().any(|c| c.tree == *tree));
-    layouts.insert(tree_id, layout);
-    let published = Published {
-        layouts,
-        checkpoints,
+    let mut published = Published {
         state,
         undo: Some(undo),
+        checkpoints,
+        layouts,
     };
+    if replace_history {
+        replace_root(directory, &manifest, &mut published, base, layout)?;
+    } else {
+        let state = &mut published.state;
+        published.layouts.retain(|tree, _| *tree == state.baseline);
+        published.layouts.insert(tree_id.clone(), layout);
+        if base_missing {
+            let mut changes: Vec<_> = changes
+                .into_keys()
+                .map(|id| (id, base.documents[id].take()))
+                .filter(|(_, value)| inherited.is_some() || value.is_some())
+                .collect();
+            changes.sort_unstable_by_key(|(id, _)| *id);
+            let introduced: HashSet<_> = changes
+                .iter()
+                .filter_map(|(_, value)| {
+                    let doc = &value.as_ref()?.document;
+                    doc.searchable.then_some(doc.segment_id)
+                })
+                .collect();
+            base.segments.retain(|meta| introduced.contains(&meta.id));
+            state.roots.insert(
+                tree_id.clone(),
+                base.segments
+                    .iter()
+                    .flat_map(|s| [s.lookup.clone(), s.postings.clone()])
+                    .collect(),
+            );
+            let layer = Layer {
+                root: manifest.root.clone(),
+                tree: tree_id.clone(),
+                parent: inherited,
+                registry,
+                changes,
+                segments: base.segments,
+            };
+            write(&snapshot_path(directory, state.epoch, &tree_id), &layer)?;
+        }
+    }
     write(&state_path(directory), &published)?;
     write_manifest_bytes(
         &directory.join(manifest::FILE_NAME),
@@ -1427,6 +1404,51 @@ fn update(
     Ok((manifest, indexed, reused, summary))
 }
 
+// Materialize a standalone committed snapshot before retiring its ancestors.
+// Files are unlinked only after the state and active manifest have both landed.
+fn replace_root(
+    directory: &Path,
+    manifest: &Manifest,
+    published: &mut Published,
+    head: Snapshot,
+    layout: Layout,
+) -> Result<()> {
+    let state = &mut published.state;
+    let tree = &state.active;
+    let layer = Layer {
+        root: manifest.root.clone(),
+        tree: tree.clone(),
+        parent: None,
+        registry: manifest.registry.clone().context("missing registry")?,
+        changes: head
+            .documents
+            .into_iter()
+            .enumerate()
+            .filter(|(_, value)| value.is_some())
+            .collect(),
+        segments: head.segments,
+    };
+    write(&snapshot_path(directory, state.epoch, tree), &layer)?;
+    state.baseline.clone_from(tree);
+    state.roots.clear();
+    state.roots.insert(
+        tree.clone(),
+        layer
+            .segments
+            .iter()
+            .flat_map(|s| [s.lookup.clone(), s.postings.clone()])
+            .collect(),
+    );
+    state.commits.retain(|_, id| id == tree);
+    state
+        .registries
+        .retain(|count, _| *count == layer.registry.count);
+    published.checkpoints.clear();
+    published.layouts.clear();
+    published.layouts.insert(tree.clone(), layout);
+    Ok(())
+}
+
 pub(super) fn compacted(directory: &Path, manifest: &mut Manifest) -> Result<Vec<u8>> {
     let old = manifest::read(&directory.join(manifest::FILE_NAME))?;
     let encoded = manifest::encode(manifest)?;
@@ -1435,6 +1457,20 @@ pub(super) fn compacted(directory: &Path, manifest: &mut Manifest) -> Result<Vec
         && let Some(publication) = manifest.publication
     {
         published.state.manifest = publication;
+        // A clean manual merge is itself a committed view. A mixed merge
+        // must preserve the original HEAD mapping for undo.
+        if let Some(undo) = &published.undo
+            && undo.entries.is_empty()
+            && let Some(head) = undo.restore(directory, manifest, &published.state.oids, &[])
+        {
+            let mut layout = Layout::default();
+            if let Some(first) = manifest.segments.first() {
+                layout.base = Some(first.id);
+                layout.base_bytes = compaction::bytes(directory, first)?;
+            }
+            layout.sync(directory, &published.state, &head)?;
+            replace_root(directory, manifest, &mut published, head, layout)?;
+        }
         published.undo = None;
         write(&state_path(directory), &published)?;
     }
@@ -1801,14 +1837,14 @@ mod tests {
             0,
             "child commits should reuse the active parent"
         );
-        assert!(old_path.exists(), "baseline must stay pinned");
+        assert!(!old_path.exists(), "rolled base must be unlinked");
         let current = super::super::load(&root, Some(&directory)).unwrap();
         let state = state_for(&directory, &current.manifest)
             .unwrap()
             .unwrap()
             .state;
         let mut tree = state.active;
-        for _ in 0..12 {
+        for _ in 1..state.roots.len() {
             let layer: Layer = read(&snapshot_path(&directory, state.epoch, &tree)).unwrap();
             assert_eq!(layer.changes.len(), 1);
             tree = layer.parent.unwrap();

@@ -6,6 +6,9 @@ as a percentage of B, the desired reduction as a percentage of W, and the
 oldest segment threshold as a percentage of B. See the
 [merge and retention rules](commit-snapshots.md#workspace-checkpoints).
 
+The parameter sweep and real-history comparison below predate reclamation
+of merged inputs. Their retained sizes describe the previous policy.
+
 ## Parameter sweep
 
 A local release build replayed two synthetic histories made from
@@ -56,3 +59,15 @@ A separate run lowering the trigger to 40% reduced median search from
 21.56 to 19.98 ms but produced a 727 ms refresh at update 91. Total update
 time rose from 6.81 to 7.50 seconds. Repositories with many tiny commits
 can accumulate more query segments under a byte-only policy.
+
+
+## Reclamation check
+
+A first-parent replay from `10bcad252` to `569adb5a9` in the same vLLM repository
+indexed 1,001 commits. The previous cache kept 1,000 trees and eight additional
+views. Across ten automatic merges the replacement policy left exactly the
+manifest-referenced segment pairs on disk after each merge in this clean
+worktree. The last merge occurred at update 974. At update 1,000 the cache
+held 27 trees. Snapshot and segment bytes fell from 414,479,694 to 87,835,148
+with the same 68 active segments. Revisits to updates 0, 261, 500 and 1,000
+matched `git grep -lF 'class LLMEngine'` and required fresh extraction.
