@@ -7,11 +7,13 @@ use git2::{ObjectType, Oid, Repository};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 type BlobId = [u8; 20];
-const CACHE_VERSION: u32 = 3;
-const MAX_SNAPSHOTS: usize = 8;
+const CACHE_VERSION: u32 = 4;
 const MAX_OVERLAY_SEGMENTS: usize = 8;
 
 pub struct Stats {
+    pub commits: usize,
+    pub workspace_segments: usize,
+    pub workspace_bytes: u64,
     pub retained_trees: usize,
     pub retained_bytes: u64,
     pub base_segments: usize,
@@ -24,12 +26,18 @@ pub(super) fn stats(directory: &Path, manifest: &Manifest) -> Result<Option<Stat
     let Some(state) = state_for(directory, manifest)? else {
         return Ok(None);
     };
-    let Some(tree) = state.trees.last() else {
+    let Some(base) = snapshot_for(directory, &state, &state.active, manifest, &[]) else {
         return Ok(None);
     };
-    let Some(base) = snapshot_for(directory, &state, tree, manifest, &[]) else {
+    let Some(baseline) = snapshot_for(directory, &state, &state.baseline, manifest, &[]) else {
         return Ok(None);
     };
+    let pinned: HashSet<_> = baseline.segments.iter().map(|s| s.id).collect();
+    let workspace: Vec<_> = base
+        .segments
+        .iter()
+        .filter(|s| !pinned.contains(&s.id))
+        .collect();
     let base_ids: HashSet<_> = base.segments.iter().map(|s| s.id).collect();
     let overlay: Vec<_> = manifest
         .segments
@@ -46,11 +54,17 @@ pub(super) fn stats(directory: &Path, manifest: &Manifest) -> Result<Option<Stat
         }
     }
     Ok(Some(Stats {
-        retained_trees: state.trees.len(),
+        retained_trees: state.roots.len(),
+        commits: state.commits.len(),
+        workspace_segments: workspace.len(),
+        workspace_bytes: workspace
+            .iter()
+            .map(|s| compaction::bytes(directory, s))
+            .sum::<Result<u64>>()?,
         retained_bytes,
-        base_segments: base.segments.len(),
+        base_segments: baseline.segments.len(),
         overlay_segments: overlay.len(),
-        base_bytes: base
+        base_bytes: baseline
             .segments
             .iter()
             .map(|s| compaction::bytes(directory, s))
@@ -68,12 +82,12 @@ struct State {
     epoch: u64,
     manifest: BlobId,
     oids: Vec<Option<BlobId>>,
-    // Oldest first; the last entry is the active commit baseline.
-    trees: Vec<String>,
+    baseline: String,
+    active: String,
+    commits: HashMap<String, String>,
     // Checksummed GC roots, published atomically with the active state.
     roots: HashMap<String, Vec<PathBuf>>,
     registries: HashMap<usize, BlobId>,
-    registry_counts: HashMap<String, usize>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -82,13 +96,20 @@ struct CachedDocument {
     document: Document,
 }
 
+// A parentless layer is a complete baseline. None masks an inherited path.
+// Only the flattened view lives in memory and in the active search manifest.
 #[derive(Serialize, Deserialize)]
-struct Snapshot {
-    version: u32,
+struct Layer {
     root: PathBuf,
-    epoch: u64,
     tree: String,
+    parent: Option<String>,
     registry: crate::manifest::RegistryIdentity,
+    changes: Vec<(usize, Option<CachedDocument>)>,
+    segments: Vec<SegmentMeta>,
+}
+
+#[derive(Default)]
+struct Snapshot {
     documents: Vec<Option<CachedDocument>>,
     segments: Vec<SegmentMeta>,
 }
@@ -164,25 +185,50 @@ fn snapshot_for(
     manifest: &Manifest,
     validated: &[segment::Segment],
 ) -> Option<Snapshot> {
-    let snapshot: Snapshot = read(&snapshot_path(directory, state.epoch, tree))?;
-    if snapshot.version != CACHE_VERSION
-        || snapshot.epoch != state.epoch
-        || snapshot.root != manifest.root
-        || snapshot.tree != tree
-        || snapshot.documents.len() > manifest.documents.len()
-        || snapshot.registry.epoch != state.epoch
-        || snapshot.registry.count != snapshot.documents.len()
-        || state.registry_counts.get(tree) != Some(&snapshot.registry.count)
-        || state.registries.get(&snapshot.registry.count) != Some(&snapshot.registry.digest)
-    {
-        return None;
-    }
-    let segment_ids: HashSet<_> = snapshot.segments.iter().map(|s| s.id).collect();
-    for cached in snapshot.documents.iter().flatten() {
-        if cached.document.searchable && !segment_ids.contains(&cached.document.segment_id) {
+    // Walk newest first. A deletion resolves an ID just as a replacement does.
+    let mut snapshot = Snapshot::default();
+    let mut seen = HashSet::new();
+    let mut resolved = Vec::new();
+    let mut metas = HashMap::new();
+    let mut next = Some(tree.to_owned());
+    while let Some(id) = next {
+        if !state.roots.contains_key(&id) || !seen.insert(id.clone()) {
             return None;
         }
+        let layer: Layer = read(&snapshot_path(directory, state.epoch, &id))?;
+        if layer.root != manifest.root
+            || layer.tree != id
+            || layer.registry.epoch != state.epoch
+            || layer.registry.count > manifest.documents.len()
+            || state.registries.get(&layer.registry.count) != Some(&layer.registry.digest)
+        {
+            return None;
+        }
+        if id == tree {
+            snapshot.documents.resize(layer.registry.count, None);
+            resolved.resize(layer.registry.count, false);
+        }
+        for (index, value) in layer.changes {
+            if index >= layer.registry.count {
+                return None;
+            }
+            if !std::mem::replace(resolved.get_mut(index)?, true) {
+                *snapshot.documents.get_mut(index)? = value;
+            }
+        }
+        for meta in layer.segments {
+            metas.entry(meta.id).or_insert(meta);
+        }
+        next = layer.parent;
     }
+    let mut live = HashSet::new();
+    for cached in snapshot.documents.iter().flatten() {
+        let doc = &cached.document;
+        if doc.searchable && live.insert(doc.segment_id) {
+            snapshot.segments.push(metas.remove(&doc.segment_id)?);
+        }
+    }
+    snapshot.segments.sort_unstable_by_key(|s| s.id);
     // Validate cached mappings before selecting them; bad/missing caches fall
     // back to normal extraction. The writer lock excludes segment collection.
     let loaded: HashMap<_, _> = validated.iter().map(|s| (s.meta.id, &s.meta)).collect();
@@ -498,15 +544,18 @@ fn update(
         .map(|m| state_for(directory, m))
         .transpose()?
         .flatten();
+    let tree_id = manifest.git_tree.clone().context("missing Git tree")?;
+    let head = manifest.git_head.clone().context("missing Git HEAD")?;
     let mut state = cached.unwrap_or(State {
         version: CACHE_VERSION,
         epoch: next_segment_id(directory),
         manifest: [0; 20],
         oids: vec![None; manifest.documents.len()],
-        trees: Vec::new(),
+        baseline: tree_id.clone(),
+        active: tree_id.clone(),
+        commits: HashMap::new(),
         roots: HashMap::new(),
         registries: HashMap::new(),
-        registry_counts: HashMap::new(),
     });
     let mut registry = manifest
         .registry
@@ -629,24 +678,27 @@ fn update(
             previous_oids[id] = Some(oid);
         }
     }
-    let tree_id = manifest.git_tree.clone().context("missing Git tree")?;
+    let repo = Repository::discover(&manifest.root)?;
     let cached_base = snapshot_for(directory, &state, &tree_id, &manifest, validated);
     let base_missing = cached_base.is_none();
-    let mut base = cached_base.unwrap_or(Snapshot {
-        version: CACHE_VERSION,
-        root: manifest.root.clone(),
-        epoch: state.epoch,
-        tree: tree_id.clone(),
-        registry: registry.clone(),
-        documents: Vec::new(),
-        segments: Vec::new(),
-    });
-    let mut prior_base = state
-        .trees
-        .last()
-        .filter(|tree| base_missing && **tree != tree_id)
-        .and_then(|tree| snapshot_for(directory, &state, tree, &manifest, validated));
-    let repo = Repository::discover(&manifest.root)?;
+    let mut base = cached_base.unwrap_or_default();
+    // Prefer a known Git parent on branch switches. Otherwise skip directly
+    // from the last observed tree. Never link a damaged layer to a descendant.
+    let parent = if base_missing && !state.roots.contains_key(&tree_id) && !state.roots.is_empty() {
+        let commit = repo.find_commit(Oid::from_str(&head)?)?;
+        Some(
+            commit
+                .parent_ids()
+                .find_map(|id| state.commits.get(&id.to_string()))
+                .unwrap_or(&state.active)
+                .clone(),
+        )
+    } else {
+        None
+    };
+    let mut prior_base = parent
+        .as_deref()
+        .and_then(|id| snapshot_for(directory, &state, id, &manifest, validated));
     let tree = repo.find_tree(Oid::from_str(&tree_id)?)?;
     let workdir = repo
         .workdir()
@@ -685,10 +737,11 @@ fn update(
         HashMap::new()
     };
     let mut displaced = HashMap::new();
-    let mut base_changed = false;
+    let mut inherited = None;
     if base_missing
         && let Some(prior) = &mut prior_base
-        && let Ok(prior_tree) = repo.find_tree(Oid::from_str(&prior.tree)?)
+        && let Some(parent) = parent
+        && let Ok(prior_tree) = repo.find_tree(Oid::from_str(&parent)?)
     {
         let prior_tree = scoped(&prior_tree)?;
         if prior_tree.is_some() || target_tree.is_some() {
@@ -725,14 +778,12 @@ fn update(
                 displaced.insert(id, cached);
             }
         }
-        base_changed = true;
+        inherited = Some(parent);
     }
-    base_changed |= base.registry != registry;
-    base.registry = registry;
     base.documents.resize(manifest.documents.len(), None);
     let mut pending_base = Vec::new();
     for (id, doc) in manifest.documents.iter().enumerate() {
-        if base.documents[id].is_some() {
+        if !base_missing || base.documents[id].is_some() {
             continue;
         }
         // Only unresolved entries need a path lookup. Older manifests can
@@ -798,7 +849,7 @@ fn update(
                 document: doc.clone(),
             });
         }
-        base_changed = true;
+        changes.insert(id, Some(git_oid));
     }
     let durable = initial || !compaction::small_base(directory, &manifest)?;
     if let Some((files, meta)) = extract(
@@ -909,77 +960,7 @@ fn update(
     } else {
         compaction::Summary::default()
     };
-    // Publishing already indexed versions (promotion, rollback or revisit)
-    // only changes references. Automatic maintenance belongs to the layer
-    // receiving newly extracted content, not to version identity changes.
-    let base_inputs = if pending_base.is_empty() {
-        Vec::new()
-    } else {
-        compaction::snapshot_plan(directory, &base.segments)?
-    };
-    if !base_inputs.is_empty() {
-        let mut clean = manifest.clone();
-        clean.documents = manifest
-            .documents
-            .iter()
-            .enumerate()
-            .map(|(id, doc)| {
-                base.documents[id]
-                    .as_ref()
-                    .map(|c| c.document.clone())
-                    .unwrap_or_else(|| {
-                        let mut doc = doc.clone();
-                        doc.active = false;
-                        doc
-                    })
-            })
-            .collect();
-        clean.segments = base.segments.clone();
-        if base_inputs.len() > compaction::MAX_MERGE_INPUTS {
-            // The plan puts the largest baseline first. Keep it out of all
-            // intermediate batches so it is rewritten only in the final one.
-            let largest = clean
-                .segments
-                .iter()
-                .position(|meta| meta.id == base_inputs[0])
-                .context("snapshot baseline is missing from merge inputs")?;
-            let baseline = clean.segments.remove(largest);
-            clean.segments.push(baseline);
-            compaction::merge_to_base(directory, &mut clean, || next_segment_id(directory))?;
-        } else {
-            compaction::merge(
-                directory,
-                &mut clean,
-                &base_inputs,
-                next_segment_id(directory),
-            )?;
-        }
-        for (id, cached) in base.documents.iter_mut().enumerate() {
-            if let Some(cached) = cached {
-                cached.document = clean.documents[id].clone();
-            }
-        }
-        base.segments = clean.segments;
-        for (id, cached) in base.documents.iter().enumerate() {
-            if let Some(cached) = cached
-                && manifest.documents[id].active
-                && working_oids[id] == Some(cached.oid)
-            {
-                manifest.documents[id].segment_id = cached.document.segment_id;
-            }
-        }
-        manifest.segments.extend(base.segments.iter().cloned());
-        let active: HashSet<_> = manifest
-            .documents
-            .iter()
-            .filter(|d| d.active && d.searchable)
-            .map(|d| d.segment_id)
-            .collect();
-        manifest.segments.retain(|s| active.contains(&s.id));
-        manifest.segments.sort_unstable_by_key(|s| s.id);
-        manifest.segments.dedup_by_key(|s| s.id);
-        base_changed = true;
-    }
+    // B and W are immutable. Only O is eligible for automatic merging.
     manifest.source_state = current;
     if !initial {
         manifest.generation += 1;
@@ -990,32 +971,40 @@ fn update(
     state.manifest = manifest
         .publication
         .context("missing publication identity")?;
-    state.trees.retain(|t| *t != tree_id);
-    state.trees.push(tree_id.clone());
-    if state.trees.len() > MAX_SNAPSHOTS {
-        state.trees.remove(0);
-    }
-    if base_changed || !snapshot_path(directory, state.epoch, &tree_id).exists() {
-        write(&snapshot_path(directory, state.epoch, &tree_id), &base)?;
-    }
-    state
-        .registry_counts
-        .retain(|tree, _| state.trees.contains(tree));
-    state
-        .registry_counts
-        .insert(tree_id.clone(), base.registry.count);
-    let retained_counts: HashSet<_> = state.registry_counts.values().copied().collect();
-    state
-        .registries
-        .retain(|count, _| retained_counts.contains(count));
-    state.roots.retain(|tree, _| state.trees.contains(tree));
-    state.roots.insert(
-        tree_id.clone(),
-        base.segments
+    state.active.clone_from(&tree_id);
+    state.commits.insert(head, tree_id.clone());
+    if base_missing {
+        let mut changes: Vec<_> = changes
+            .into_keys()
+            .map(|id| (id, base.documents[id].take()))
+            .filter(|(_, value)| inherited.is_some() || value.is_some())
+            .collect();
+        changes.sort_unstable_by_key(|(id, _)| *id);
+        let introduced: HashSet<_> = changes
             .iter()
-            .flat_map(|s| [s.lookup.clone(), s.postings.clone()])
-            .collect(),
-    );
+            .filter_map(|(_, value)| {
+                let doc = &value.as_ref()?.document;
+                doc.searchable.then_some(doc.segment_id)
+            })
+            .collect();
+        base.segments.retain(|meta| introduced.contains(&meta.id));
+        state.roots.insert(
+            tree_id.clone(),
+            base.segments
+                .iter()
+                .flat_map(|s| [s.lookup.clone(), s.postings.clone()])
+                .collect(),
+        );
+        let layer = Layer {
+            root: manifest.root.clone(),
+            tree: tree_id.clone(),
+            parent: inherited,
+            registry,
+            changes,
+            segments: base.segments,
+        };
+        write(&snapshot_path(directory, state.epoch, &tree_id), &layer)?;
+    }
     write(&state_path(directory), &state)?;
     write_manifest_bytes(
         &directory.join(manifest::FILE_NAME),
@@ -1056,13 +1045,8 @@ fn collect_garbage_with_state(directory: &Path, manifest: &Manifest, state: &Sta
             .flat_map(|s| [s.lookup.clone(), s.postings.clone()])
             .collect();
         let mut roots = HashSet::from([state_path(directory)]);
-        for tree in &state.trees {
-            let path = snapshot_path(directory, state.epoch, tree);
-            let Some(segments) = state.roots.get(tree) else {
-                // Never reclaim against an incomplete root set.
-                return Ok(());
-            };
-            roots.insert(path);
+        for (tree, segments) in &state.roots {
+            roots.insert(snapshot_path(directory, state.epoch, tree));
             live.extend(segments.iter().cloned());
         }
         let guard = File::options()
@@ -1174,10 +1158,9 @@ mod tests {
     fn registry_mismatch_and_same_id_different_segment_metadata_are_rejected() {
         let (_temp, directory, index) = cached_index();
         let state = state_for(&directory, &index.manifest).unwrap().unwrap();
-        let tree = state.trees.last().unwrap();
+        let tree = &state.active;
         let path = snapshot_path(&directory, state.epoch, tree);
-        let mut snapshot =
-            snapshot_for(&directory, &state, tree, &index.manifest, &index.segments).unwrap();
+        let mut snapshot: Layer = read(&path).unwrap();
         snapshot.registry.digest[0] ^= 1;
         write(&path, &snapshot).unwrap();
         assert!(snapshot_for(&directory, &state, tree, &index.manifest, &index.segments).is_none());
@@ -1189,7 +1172,7 @@ mod tests {
     }
 
     #[test]
-    fn mapped_readers_survive_eviction_and_openers_block_collection() {
+    fn mapped_readers_survive_refresh_and_openers_block_collection() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("repo");
         let directory = temp.path().join("index");
@@ -1197,6 +1180,7 @@ mod tests {
         let commit = || {
             let mut index = repo.index().unwrap();
             index.add_path(Path::new("x")).unwrap();
+            index.add_path(Path::new("z")).unwrap();
             index.write().unwrap();
             let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
             let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
@@ -1212,6 +1196,7 @@ mod tests {
             )
             .unwrap();
         };
+        fs::write(root.join("z"), "stable file").unwrap();
         fs::write(root.join("x"), "original needle\n").unwrap();
         commit();
         let budget = "32".parse().unwrap();
@@ -1224,10 +1209,16 @@ mod tests {
             let mut current = super::super::load(&root, Some(&directory)).unwrap();
             super::super::refresh(&mut current, Some(&directory), budget).unwrap();
         }
-        assert!(
-            !old_path.exists(),
-            "evicted snapshots must release obsolete files"
-        );
+        assert!(old_path.exists(), "baseline must stay pinned");
+        let current = super::super::load(&root, Some(&directory)).unwrap();
+        let state = state_for(&directory, &current.manifest).unwrap().unwrap();
+        let mut tree = state.active;
+        for _ in 0..12 {
+            let layer: Layer = read(&snapshot_path(&directory, state.epoch, &tree)).unwrap();
+            assert_eq!(layer.changes.len(), 1);
+            tree = layer.parent.unwrap();
+        }
+        assert_eq!(tree, state.baseline);
         let gram = ngram::covering_hashes(b"original needle", 1)[0];
         assert_eq!(original.postings(gram).unwrap(), vec![0]);
         let reader = reader_lock(&directory).unwrap();

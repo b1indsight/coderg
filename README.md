@@ -12,9 +12,9 @@ It follows the design described in Cursor's
   the original files, so hash collisions and index heuristics cannot create
   incorrect matches;
 - immutable base and delta segments update only changed files;
-- already-indexed changes can be committed without reindexing; rollbacks update
-  from the current effective file snapshot;
-- small bases rebuild at 8 MiB of accumulated deltas; bases of at least 32 MiB
+- Git searches retain a fixed baseline, observed commit deltas and a worktree
+  overlay. Commits can reuse previously indexed bytes.
+- outside committed Git repositories, small bases rebuild at 8 MiB of accumulated deltas; bases of at least 32 MiB
   use B/M generations with a 25% merge threshold.
 
 Sparse grams favor boundaries at ASCII whitespace and punctuation. Pairs
@@ -86,7 +86,15 @@ existing data. Older binaries cannot read newly written postings.
 The index stores immutable lookup/postings pairs under `segments/`. Every
 document points to the segment containing its current version, so postings
 from older versions are ignored. A normal edit creates one batched delta;
-creating a Git commit for already-indexed content only updates the manifest.
+committing already-indexed content can reuse the postings by reference.
+
+With a committed Git HEAD, the first tree stays pinned. Each newly observed
+tree adds a sparse delta against a known parent or the last observed tree.
+Searches reuse the flattened view until HEAD or the worktree changes.
+See [commit snapshots](docs/commit-snapshots.md) for retention and recovery.
+
+### Maintenance without a committed Git HEAD
+
 When the base (B) is smaller than **32 MiB**, updates follow the original
 append-only strategy: index changed files into a new delta segment and query
 all referenced segments, ignoring obsolete document versions. When accumulated
@@ -101,10 +109,7 @@ may need rebuilding. If a rebuild grows B to 32 MiB, the new base and manifest
 are synchronized before publication.
 
 At **32 MiB or above**, the first segment is the stable base (B); all later
-segments form the middle incremental generation (M). Normal edits and Git rollbacks update M from
-the complete current file snapshot. Git identity is read through libgit2;
-refresh no longer switches cached tree manifests or rebuilds because of a
-segment-count/changed-file threshold.
+segments form the middle incremental generation (M). Normal edits update M from the complete current file snapshot.
 
 Dead middle-segment references are pruned. Above eight live M segments, a
 refresh can merge up to four similarly sized inputs totaling at most 32 MiB.
@@ -130,7 +135,8 @@ relevant postings from each segment and filters obsolete document versions;
 physical compaction rewrites all participating index records.
 
 `compact --full` is no longer supported; use `index` to rebuild from source.
-Default `stats` reports base/middle bytes, segment counts, `generational`, and
+With Git history, `stats` reports observed commits, retained trees and baseline,
+workspace and overlay sizes. Otherwise `stats` reports base/middle bytes, segment counts, `generational`, and
 `maintenance due`. Below 32 MiB, the middle fields represent accumulated deltas
 and the threshold field means the 8 MiB rebuild threshold. `index bytes` counts
 only the current manifest and its referenced segments. `n-grams` sums distinct
@@ -266,8 +272,6 @@ Search maps binary manifest records and decodes only the header and segment dire
 Full metadata decoding is deferred until an update or maintenance operation.
 Legacy manifests remain readable; see [manifest format](docs/manifest-format.md).
 
-Git repositories with a committed HEAD use a committed baseline plus a worktree
-overlay. Committing already indexed bytes publishes snapshot references without
-re-extraction or automatic segment rewriting. The last 8 distinct trees are
-retained; older unreferenced segments are collected. See
-[commit snapshots](docs/commit-snapshots.md) for update, validation and retention rules.
+Git repositories retain all observed commit layers within an index epoch.
+Run `coderg index` to start a new baseline and discard previous history.
+See [commit snapshots](docs/commit-snapshots.md) for details.

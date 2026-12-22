@@ -329,7 +329,7 @@ fn legacy_git_manifest_migrates_and_stale_publication_state_is_rejected() {
 }
 
 #[test]
-fn cache_eviction_corruption_and_unchanged_search_are_safe() {
+fn history_retention_corruption_and_unchanged_search_are_safe() {
     let temp = repository();
     let root = temp.path();
     fs::write(root.join("x"), "version initial\n").unwrap();
@@ -364,7 +364,12 @@ fn cache_eviction_corruption_and_unchanged_search_are_safe() {
         }
     }
     let cache = root.join(".coderg-index/snapshots");
-    assert!(fs::read_dir(&cache).unwrap().count() <= 9);
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 14);
+    let latest = git(root, &["rev-parse", "HEAD"]);
+    git(root, &["checkout", "--detach", &a]);
+    assert!(matches(root, "initial", &["x"]).contains("0 extracted"));
+    git(root, &["checkout", "--detach", &latest]);
+    assert!(matches(root, "token_11", &["added_11", "x"]).contains("0 extracted"));
     let state = cache.join("state.bin");
     let before = fs::read(&state).unwrap();
     let generation = manifest(root).generation;
@@ -508,4 +513,48 @@ fn worktree_dot_git_file_and_empty_repository_are_supported() {
     matches(&path, "second", &["x"]);
     git(&path, &["restore", "x"]);
     assert!(matches(&path, "first", &["x"]).contains("0 extracted"));
+}
+
+#[test]
+fn branches_share_baseline_and_only_observed_commits_create_layers() {
+    let temp = repository();
+    let root = temp.path();
+    fs::write(root.join("x"), "base needle\n").unwrap();
+    let base = commit(root);
+    matches(root, "needle", &["x"]);
+    let cache = root.join(".coderg-index/snapshots");
+    let baseline = fs::read_dir(&cache)
+        .unwrap()
+        .flatten()
+        .find(|entry| entry.file_name() != "state.bin")
+        .unwrap()
+        .path();
+    let original = fs::read(&baseline).unwrap();
+
+    fs::write(root.join("x"), "skipped needle\n").unwrap();
+    commit(root);
+    fs::write(root.join("x"), "left needle\n").unwrap();
+    let left = commit(root);
+    matches(root, "left", &["x"]);
+    git(root, &["checkout", "--detach", &base]);
+    fs::remove_file(root.join("x")).unwrap();
+    fs::write(root.join("y"), "right needle\n").unwrap();
+    commit(root);
+    matches(root, "needle", &["y"]);
+    git(root, &["commit", "--allow-empty", "-m", "same tree"]);
+    let right = git(root, &["rev-parse", "HEAD"]);
+    let before = manifest(root);
+    matches(root, "needle", &["y"]);
+    let after = manifest(root);
+    assert_eq!(before.segments, after.segments);
+    assert_eq!(after.git_head.as_deref(), Some(right.as_str()));
+    let stats = run(root, &["stats"]);
+    let text = String::from_utf8(stats.stdout).unwrap();
+    assert!(text.contains("observed commits: 4"), "{text}");
+    assert!(text.contains("retained Git snapshots: 3"), "{text}");
+    for (head, path) in [(&left, "x"), (&right, "y")] {
+        git(root, &["checkout", "--detach", head]);
+        assert!(matches(root, "needle", &[path]).contains("0 extracted"));
+    }
+    assert_eq!(fs::read(baseline).unwrap(), original);
 }

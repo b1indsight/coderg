@@ -1,14 +1,29 @@
 # Git commit snapshots and worktree overlays
 
-Repositories with a committed HEAD index that tree as a baseline and index worktree
-changes as an overlay. Non-Git and unborn repositories retain the existing refresh
-policy. Stable document IDs are append-only within a cache epoch.
+The first observed Git tree forms the fixed baseline (B). Each new tree adds a
+workspace layer (W). Uncommitted changes form the worktree overlay (O), including
+staged changes visible on disk and eligible untracked files. The search view
+uses O first, then the newest matching W entry along the selected parent chain,
+then B. A deletion masks earlier entries. Stable document IDs are append-only
+within an index epoch. Non-Git and unborn repositories keep the B/M policy.
+
+## Observed history
+
+The state maps observed commit IDs to trees. Identical trees share a layer.
+For a new tree, prefer the first Git parent with an observed commit ID, falling
+back to the previous active tree. For example, searching C0 and then C100
+creates one delta even if the intervening commits have never been searched.
+A merge also needs only one comparison against the selected parent tree.
+
+Each layer stores the parent tree, sparse document replacements and deletions,
+and segment metadata for its replacements. Refresh resolves this chain into
+the active manifest. An unchanged search never walks history.
 
 ## Content identity and publication
 
 Git blob IDs identify actual indexed bytes. Unchanged metadata can reuse the previous
 identity; changed content is hashed with metadata checks before and after reading.
-A new tree uses the prior baseline and Git diff to resolve changed entries. An indexed
+A new tree uses its selected parent and Git diff to resolve changed entries. An indexed
 worktree version whose blob ID matches the commit is promoted by reference; missing
 versions are extracted from the worktree or Git object database. Partial commits keep
 remaining changes in the worktree overlay. Checkout transformations and filters must
@@ -26,19 +41,18 @@ Refresh installs the verified view under the writer lock without a second search
 
 ## Retention and maintenance
 
-The cache retains the 8 most recently used distinct Git trees. Identical-tree commits
-share a snapshot; a ninth tree evicts the oldest. Evicted versions may require extraction
-when revisited. No unlimited history or background compact-history command is enabled.
-This bounds snapshot count, not a fixed byte total; the append-only path registry can
-still grow and an explicit index rebuild starts a new epoch.
+All observed trees and their referenced segments remain pinned until an explicit
+`coderg index` starts a new epoch. History can grow without a fixed disk limit.
+Refresh cost grows with chain depth and the retained GC root set. Automatic
+merging applies only to O when new extraction takes it above eight segments.
+Manual compaction can consolidate the current search view while preserving
+historical layers. Publication collects files unreachable from history and
+the active view.
 
-Automatic maintenance is only checked when that layer extracts new content. Publishing
-already indexed content or visiting a cached commit does not trigger rewriting.
-An overlay exceeding 8 segments merges up to 32 inputs. Baseline deltas accumulate by
-bytes: if the largest segment is below 32 MiB, other segments must reach 8 MiB; otherwise
-they must reach max(8 MiB, 25% of the largest segment). Consolidation can use several
-bounded-fan-in batches; it is still synchronous. Old snapshots keep their referenced
-segments, while unreferenced files are collected after publication.
+The v4 sidecar format replaces the eight-tree cache. Existing search manifests
+remain readable. The first update with incompatible or invalid state starts a
+fresh epoch at the current tree. If a parent is unavailable, a complete mapping
+can be built directly from Git and the worktree.
 
 Readers hold read.lock while opening immutable mmaps; Unix readers survive later unlink.
 Other platforms defer segment deletion. Corrupt or missing optional state disables reuse
@@ -50,8 +64,8 @@ existing scanner limitation.
 ## Validation
 
 Regression coverage includes partial commits, binary files, rename/deletion, subtree roots,
-checkout filters, linked worktrees, cache corruption and eviction, mmap reader lifetime,
+checkout filters, linked worktrees, cache corruption and long-history reuse, mmap reader lifetime,
 and dirty worktree changes. snapshot_workflow.py checks segment identity across promotion
 and cached revisits, including alternating commits on two branches.
 
-Final merge validation: [two repositories, 3 × 100 history updates and alternating branches](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/retained-merge-2026-09-21.md).
+Historical pre-v4 benchmark: [two repositories, 3 × 100 history updates and alternating branches](https://github.com/b1indsight/coderg/blob/5ca67a2470ac9e9e3b7cc08ad3f2b8115f68a170/benches/results/retained-merge-2026-09-21.md).

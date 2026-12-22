@@ -1010,7 +1010,7 @@ pub fn stats(path: &Path, requested_index_dir: Option<&Path>) -> Result<Stats> {
                     || middle_bytes >= compaction::full_compaction_threshold(base_bytes)
             }
         },
-        |cache| cache.base_segments > 8 || cache.overlay_segments > 8,
+        |cache| cache.overlay_segments > 8,
     );
     Ok(Stats {
         root: index.manifest.root.clone(),
