@@ -78,13 +78,18 @@ pub(super) fn initial_tree_oids(
     Ok(result)
 }
 
+pub(super) struct SegmentOutput {
+    pub durable: bool,
+    pub files: usize,
+}
+
 pub(super) fn extract(
     root: &Path,
     git_dir: &Path,
     directory: &Path,
     budget: MemoryBudget,
     sources: &[Source],
-    durable: bool,
+    output: SegmentOutput,
     contents: &InitialContents,
 ) -> Result<Option<(Vec<IndexedFile>, SegmentMeta)>> {
     if sources.is_empty() {
@@ -160,7 +165,7 @@ pub(super) fn extract(
             searchable,
         })
         .collect();
-    let segment = postings.write_with_durability(next_segment_id(directory), durable)?;
+    let segment = postings.write(next_segment_id(directory), output.durable, output.files)?;
     Ok(Some((files, segment)))
 }
 

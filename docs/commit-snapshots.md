@@ -32,7 +32,7 @@ works for edits, discards and new commits based on the active tree.
 The undo data is bound to the published manifest. Explicit compaction can
 change segment IDs, so it invalidates this data. The next refresh resolves
 the chain once and regenerates the entries. An incompatible cache starts a new
-epoch on the next update. Indexes predating v9 require a rebuild.
+epoch on the next update. Indexes predating v10 require a rebuild.
 
 ## Content identity and publication
 

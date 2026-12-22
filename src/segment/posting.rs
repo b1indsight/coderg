@@ -20,14 +20,16 @@ impl Encoder {
         }
     }
 
+    /// Return encoded bytes and the number of distinct document IDs.
     pub(super) fn write_list(
         &mut self,
         writer: &mut impl Write,
         (key, first): (u32, u32),
         next: &mut Option<(u32, u32)>,
         records: &mut impl Iterator<Item = Result<(u32, u32)>>,
-    ) -> Result<u64> {
+    ) -> Result<(u64, usize)> {
         self.output.clear();
+        let mut documents = 1;
         write_varint(first.into(), &mut self.output);
         let mut written = 0;
         let mut previous = first;
@@ -38,6 +40,7 @@ impl Encoder {
             if id <= previous {
                 bail!("posting IDs are not strictly increasing");
             }
+            documents += 1;
             self.deltas.push(id - previous);
             previous = id;
             *next = records.next().transpose()?;
@@ -53,7 +56,7 @@ impl Encoder {
         }
         self.flush_block();
         writer.write_all(&self.output)?;
-        Ok(written + self.output.len() as u64)
+        Ok((written + self.output.len() as u64, documents))
     }
 
     fn flush_block(&mut self) {
@@ -171,10 +174,11 @@ mod tests {
         let mut records = ids.iter().skip(1).map(|&id| Ok((7, id)));
         let mut next = records.next().transpose().unwrap();
         let mut bytes = Vec::new();
-        let len = Encoder::new()
+        let (len, count) = Encoder::new()
             .write_list(&mut bytes, (7, 0), &mut next, &mut records)
             .unwrap();
         assert_eq!(len, bytes.len() as u64);
+        assert_eq!(count, ids.len());
         let mut decoder = Decoder::new(&bytes);
         for id in ids {
             assert_eq!(decoder.next_id().unwrap(), Some(id));

@@ -169,8 +169,17 @@ pub fn merge(
         .collect::<Result<Vec<_>>>()?;
     // The existing encoder first writes postings and key metadata, so the final
     // key count is discovered after filtering, without a second decoding pass.
-    let (output, _) =
-        segment::write_partitioned(directory, id, 1, |_| Merged::new(&segments, manifest))?;
+    let (output, _) = segment::write_partitioned_with_durability(
+        directory,
+        id,
+        1,
+        |_| Merged::new(&segments, manifest),
+        true,
+        &segment::Frequency::merging(
+            manifest.documents.iter().filter(|d| d.active).count(),
+            &segments,
+        ),
+    )?;
     summary.output_bytes = bytes(directory, &output)?;
     summary.output = Some(id);
     for document in &mut manifest.documents {
@@ -385,7 +394,8 @@ mod tests {
         let first = segment::write_sorted(root, 1, 1, (0..512).map(|id| Ok((7, id))))?;
         let packed = segment::write_sorted(root, 2, 1, (0..256).map(|id| Ok((9, id))))?;
         let mut snapshot = manifest(root, vec![first, packed]);
-        snapshot.documents = (0..512)
+        // Each surviving list is exactly at the 25% cutoff.
+        snapshot.documents = (0..1024)
             .map(|id| Document {
                 path: format!("doc-{id}").into(),
                 len: 1,
@@ -397,8 +407,11 @@ mod tests {
             .collect();
         merge(root, &mut snapshot, &[1, 2], 3)?;
         let output = segment::load(root, &snapshot.segments[0])?;
-        assert_eq!(output.postings(7)?, (256..512).collect::<Vec<_>>());
-        assert_eq!(output.postings(9)?, (0..256).collect::<Vec<_>>());
+        assert_eq!(
+            output.candidates(7)?.unwrap(),
+            (256..512).collect::<Vec<_>>()
+        );
+        assert_eq!(output.candidates(9)?.unwrap(), (0..256).collect::<Vec<_>>());
         Ok(())
     }
 

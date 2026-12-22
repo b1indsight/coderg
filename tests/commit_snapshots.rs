@@ -737,3 +737,26 @@ fn rolled_base_releases_old_files_and_rebuilds_retired_commits() {
     assert!(matches(root, "child", &["child"]).contains("0 extracted"));
     assert!(manifest(root).segments.contains(&rolled[0]));
 }
+
+#[test]
+fn fully_omitted_commit_segment_remains_searchable_after_checkout() {
+    let repo = repository();
+    let root = repo.path();
+    // Every document contains only the same trigram. Zero stored keys cannot
+    // mean an empty snapshot, even after visiting a different commit.
+    fs::remove_file(root.join(".gitignore")).unwrap();
+    fs::write(root.join(".git/info/exclude"), ".coderg-index/\n").unwrap();
+    let names: Vec<_> = (0..33).map(|id| format!("{id:02}")).collect();
+    for name in &names {
+        fs::write(root.join(name), "pub").unwrap();
+    }
+    let paths: Vec<_> = names.iter().map(String::as_str).collect();
+    let first = commit(root);
+    matches(root, "pub", &paths);
+    assert_eq!(manifest(root).segments[0].ngrams, 0);
+    fs::write(root.join("00"), "XYZ").unwrap();
+    commit(root);
+    matches(root, "pub", &paths[1..]);
+    git(root, &["checkout", "--detach", &first]);
+    matches(root, "pub", &paths);
+}

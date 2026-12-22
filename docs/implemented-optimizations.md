@@ -88,7 +88,7 @@ flowchart TD
 
 ## 4. 紧凑、不可变的索引段
 
-lookup 使用 `CODERGL5`，postings 使用 `CODERGP6`。一个段包含 `.lookup` 与 `.postings` 两个文件，发布后内容保持不变；manifest 记录当前使用哪些段。[segment.rs](../src/segment.rs)
+lookup 使用 [`CODERGL6` 或 `CODERGF6`](manifest-format.md)，postings 使用 `CODERGP6`。[高频键过滤](feature-record/filter-high-frequency-low-signal-grams.md)由 segment 统一控制，index 在求交时跳过省略项。合并时传递所有输入段的过滤位，避免使用残缺列表。一个段包含 `.lookup` 与 `.postings` 两个文件，发布后内容保持不变；manifest 记录当前使用哪些段。[segment.rs](../src/segment.rs)
 
 ### 4.1 排序、分块和压缩
 

@@ -61,7 +61,6 @@ impl MemoryBudget {
 
 struct Run {
     path: PathBuf,
-    ngrams: u64,
     bytes: u64,
 }
 
@@ -154,34 +153,23 @@ impl PostingsBuilder {
         self.peak_temporary_bytes = self.peak_temporary_bytes.max(self.live_temporary_bytes);
     }
 
-    pub fn write(self, id: u64) -> Result<segment::SegmentMeta> {
-        self.write_with_durability(id, true)
-    }
-
-    pub fn write_with_durability(mut self, id: u64, durable: bool) -> Result<segment::SegmentMeta> {
+    pub fn write(mut self, id: u64, durable: bool, files: usize) -> Result<segment::SegmentMeta> {
+        let policy = segment::Frequency::new(files);
         if self.runs.is_empty() {
             self.records.par_sort_unstable();
             self.records.dedup();
-            let ngrams = self.records.chunk_by(|a, b| a.0 == b.0).count() as u64;
+            let (ngrams, omitted) = policy.retain(&mut self.records);
             return segment::write_sorted_with_durability(
                 &self.index_dir,
                 id,
                 ngrams,
                 self.records.iter().copied().map(Ok),
                 durable,
+                &omitted,
             );
         }
         self.prepare_runs()?;
-        let meta = if self.runs.len() == 1 {
-            let run = &self.runs[0];
-            segment::write_sorted_with_durability(
-                &self.index_dir,
-                id,
-                run.ngrams,
-                RunReader::new(&run.path)?,
-                durable,
-            )?
-        } else {
+        let meta = {
             let partitions = partition_runs(&self.runs)?;
             let (meta, scratch_bytes) = segment::write_partitioned_with_durability(
                 &self.index_dir,
@@ -196,6 +184,7 @@ impl PostingsBuilder {
                     )
                 },
                 durable,
+                &policy,
             )?;
             self.record_temporary_write(scratch_bytes);
             meta
@@ -246,7 +235,6 @@ impl PostingsBuilder {
 struct RunWriter {
     file: BufWriter<File>,
     previous: Option<Record>,
-    ngrams: u64,
     bytes: u64,
 }
 
@@ -255,7 +243,6 @@ impl RunWriter {
         Ok(Self {
             file: BufWriter::with_capacity(IO_BYTES, File::create(path)?),
             previous: None,
-            ngrams: 0,
             bytes: 0,
         })
     }
@@ -263,9 +250,6 @@ impl RunWriter {
     fn push(&mut self, record: Record) -> Result<()> {
         if self.previous == Some(record) {
             return Ok(());
-        }
-        if self.previous.is_none_or(|previous| previous.0 != record.0) {
-            self.ngrams += 1;
         }
         let mut bytes = [0; 8];
         bytes[..4].copy_from_slice(&record.0.to_le_bytes());
@@ -281,7 +265,6 @@ impl RunWriter {
         Ok((
             Run {
                 path,
-                ngrams: self.ngrams,
                 bytes: self.bytes,
             },
             self.bytes,
@@ -521,8 +504,8 @@ mod tests {
             assert!(external.records.capacity() <= external.limit);
         }
         assert!(external.runs.len() > MERGE_FAN_IN);
-        let actual = external.write(1).unwrap();
-        let expected = in_memory.write(1).unwrap();
+        let actual = external.write(1, true, 6).unwrap();
+        let expected = in_memory.write(1, true, 6).unwrap();
         assert_eq!(actual.ngrams, 260);
         for (actual_path, expected_path) in [
             (actual.lookup, expected.lookup),
@@ -541,6 +524,34 @@ mod tests {
     }
 
     #[test]
+    fn frequency_limit_counts_distinct_documents_before_encoding() -> Result<()> {
+        // Repeated chunks and separate spill runs must agree at the strict 25% boundary.
+        for budget in [MIB, 24] {
+            let directory = tempfile::tempdir()?;
+            let mut builder = PostingsBuilder::new(directory.path(), budget);
+            for doc in 0..41 {
+                builder.extend(doc, &[1, 3])?;
+                if doc < 40 {
+                    builder.extend(doc, &[2, 2])?;
+                }
+            }
+            let meta = builder.write(1, true, 160)?;
+            assert_eq!(meta.ngrams, 1);
+            let segment = segment::load(directory.path(), &meta)?;
+            assert_eq!(segment.candidates(1)?, None);
+            assert_eq!(segment.candidates(2)?, Some((0..40).collect()));
+            assert_eq!(segment.candidates(3)?, None);
+            assert_eq!(segment.records().collect::<Result<Vec<_>>>()?.len(), 40);
+            let path = directory.path().join(&meta.lookup);
+            let mut bytes = fs::read(&path)?;
+            *bytes.last_mut().unwrap() ^= 1;
+            fs::write(path, bytes)?;
+            assert!(segment::load(directory.path(), &meta).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn cached_writes_match_durable_bytes_with_and_without_spills() {
         let directory = tempfile::tempdir().unwrap();
         let mut outputs = Vec::new();
@@ -554,7 +565,7 @@ mod tests {
                     .extend(doc, &(0..259).rev().collect::<Vec<_>>())
                     .unwrap();
             }
-            let meta = builder.write_with_durability(id as u64, durable).unwrap();
+            let meta = builder.write(id as u64, durable, 5).unwrap();
             outputs.push((
                 fs::read(directory.path().join(meta.lookup)).unwrap(),
                 fs::read(directory.path().join(meta.postings)).unwrap(),
@@ -583,7 +594,7 @@ mod tests {
             "cannot create a directory here",
         )
         .unwrap();
-        assert!(builder.write(1).is_err());
+        assert!(builder.write(1, true, 6).is_err());
         assert!(!temporary.exists());
     }
 

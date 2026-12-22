@@ -11,10 +11,14 @@ use rayon::prelude::*;
 
 use crate::ngram;
 
+mod frequency;
+pub use frequency::Frequency;
+use frequency::Omissions;
 mod lookup;
 mod posting;
 
-const LOOKUP_MAGIC: &[u8; 8] = b"CODERGL5";
+const LOOKUP_MAGIC: &[u8; 8] = b"CODERGL6";
+const FILTERED_MAGIC: &[u8; 8] = b"CODERGF6";
 const POSTINGS_MAGIC: &[u8; 8] = b"CODERGP6";
 const HEADER_SIZE: usize = 32;
 const BLOCK_SIZE: usize = 128;
@@ -32,6 +36,8 @@ struct BlockDescriptor {
 pub struct Segment {
     pub meta: SegmentMeta,
     lookup: Mmap,
+    lookup_end: usize,
+    omissions: Omissions,
     postings: Mmap,
 }
 
@@ -44,7 +50,7 @@ pub fn write_sorted(
     ngrams: u64,
     records: impl IntoIterator<Item = Result<(ngram::GramHash, u32)>>,
 ) -> Result<SegmentMeta> {
-    write_sorted_with_durability(index_dir, id, ngrams, records, true)
+    write_sorted_with_durability(index_dir, id, ngrams, records, true, &Omissions::default())
 }
 
 pub fn write_sorted_with_durability(
@@ -53,6 +59,7 @@ pub fn write_sorted_with_durability(
     ngrams: u64,
     records: impl IntoIterator<Item = Result<(ngram::GramHash, u32)>>,
     durable: bool,
+    omitted: &Omissions,
 ) -> Result<SegmentMeta> {
     let segments_dir = index_dir.join("segments");
     fs::create_dir_all(&segments_dir)?;
@@ -74,7 +81,7 @@ pub fn write_sorted_with_durability(
         let value = if next.is_none_or(|record| record.0 != hash) {
             u64::from(first_id) << 1
         } else {
-            let len = encoder.write_list(
+            let (len, _) = encoder.write_list(
                 &mut postings_file,
                 (hash, first_id),
                 &mut next,
@@ -84,7 +91,7 @@ pub fn write_sorted_with_durability(
         };
         Ok((hash, value))
     });
-    write_lookup(&lookup_tmp, ngrams, keys)?;
+    write_lookup(&lookup_tmp, ngrams, keys, omitted)?;
     if next.is_some() {
         bail!("unexpected extra sorted posting records");
     }
@@ -112,11 +119,13 @@ struct EncodedPart {
     keys: PathBuf,
     ngrams: u64,
     postings_bytes: u64,
+    omitted: Omissions,
 }
 
 /// Encode disjoint, increasing gram ranges in parallel. Complete postings
 /// first, then assemble the global lookup blocks from per-gram metadata.
 /// Returns scratch bytes written, excluding the final index output files.
+#[cfg(test)]
 pub fn write_partitioned<R>(
     index_dir: &Path,
     id: u64,
@@ -126,7 +135,14 @@ pub fn write_partitioned<R>(
 where
     R: IntoIterator<Item = Result<(ngram::GramHash, u32)>>,
 {
-    write_partitioned_with_durability(index_dir, id, partition_count, records, true)
+    write_partitioned_with_durability(
+        index_dir,
+        id,
+        partition_count,
+        records,
+        true,
+        &Frequency::new(usize::MAX),
+    )
 }
 
 pub fn write_partitioned_with_durability<R>(
@@ -135,6 +151,7 @@ pub fn write_partitioned_with_durability<R>(
     partition_count: usize,
     records: impl Fn(usize) -> Result<R> + Sync,
     durable: bool,
+    policy: &Frequency,
 ) -> Result<(SegmentMeta, u64)>
 where
     R: IntoIterator<Item = Result<(ngram::GramHash, u32)>>,
@@ -146,9 +163,16 @@ where
         .tempdir_in(&segments_dir)?;
     let parts = (0..partition_count)
         .into_par_iter()
-        .map(|part| encode_postings_part(temporary.path(), part, records(part)?))
+        .map(|part| encode_postings_part(temporary.path(), part, records(part)?, policy))
         .collect::<Result<Vec<_>>>()?;
-    assemble_parts(index_dir, id, temporary.path(), &parts, durable)
+    assemble_parts(
+        index_dir,
+        id,
+        temporary.path(),
+        &parts,
+        durable,
+        policy.inherited.clone(),
+    )
 }
 
 fn assemble_parts(
@@ -157,6 +181,7 @@ fn assemble_parts(
     temporary: &Path,
     parts: &[EncodedPart],
     durable: bool,
+    mut omitted: Omissions,
 ) -> Result<(SegmentMeta, u64)> {
     let ngrams = parts.iter().map(|part| part.ngrams).sum::<u64>();
     let scratch_bytes = parts
@@ -170,7 +195,11 @@ fn assemble_parts(
         .iter()
         .map(EncodedKeys::new)
         .collect::<Result<Vec<_>>>()?;
-    if write_lookup(&lookup_tmp, ngrams, readers.into_iter().flatten())? != postings_bytes {
+    for part in parts {
+        omitted.union(&part.omitted);
+    }
+    if write_lookup(&lookup_tmp, ngrams, readers.into_iter().flatten(), &omitted)? != postings_bytes
+    {
         bail!("encoded key metadata does not match postings");
     }
     let lookup_name = PathBuf::from(format!("segments/{id:020}.lookup"));
@@ -197,7 +226,9 @@ fn encode_postings_part(
     directory: &Path,
     part: usize,
     records: impl IntoIterator<Item = Result<(ngram::GramHash, u32)>>,
+    policy: &Frequency,
 ) -> Result<EncodedPart> {
+    let mut omitted = Omissions::default();
     let postings = directory.join(format!("{part}.postings"));
     let keys = directory.join(format!("{part}.keys"));
     let mut postings_file = BufWriter::with_capacity(PART_IO_BYTES, File::create(&postings)?);
@@ -210,14 +241,22 @@ fn encode_postings_part(
     while let Some((hash, first_id)) = next {
         next = records.next().transpose()?;
         let value = if next.is_none_or(|record| record.0 != hash) {
+            if policy.omit(hash, 1, &mut omitted) {
+                continue;
+            }
             u64::from(first_id) << 1
         } else {
-            let encoded_len = encoder.write_list(
+            let (encoded_len, documents) = encoder.write_list(
                 &mut postings_file,
                 (hash, first_id),
                 &mut next,
                 &mut records,
             )?;
+            // Reuse scratch space instead of buffering unbounded lists.
+            if policy.omit(hash, documents, &mut omitted) {
+                postings_file.seek(SeekFrom::Start(postings_bytes))?;
+                continue;
+            }
             postings_bytes += encoded_len;
             (encoded_len << 1) | 1
         };
@@ -230,12 +269,14 @@ fn encode_postings_part(
         ngrams += 1;
     }
     postings_file.flush()?;
+    postings_file.get_ref().set_len(postings_bytes)?;
     keys_file.flush()?;
     Ok(EncodedPart {
         postings,
         keys,
         ngrams,
         postings_bytes,
+        omitted,
     })
 }
 
@@ -300,6 +341,7 @@ fn write_lookup(
     path: &Path,
     ngrams: u64,
     mut keys: impl Iterator<Item = Result<(ngram::GramHash, u64)>>,
+    omitted: &Omissions,
 ) -> Result<u64> {
     let block_count = ngrams.div_ceil(BLOCK_SIZE as u64);
     let mut stream_offset = block_count
@@ -307,7 +349,7 @@ fn write_lookup(
         .and_then(|bytes| bytes.checked_add(HEADER_SIZE as u64))
         .context("too many lookup blocks")?;
     let mut body = BufWriter::with_capacity(PART_IO_BYTES, File::create(path)?);
-    body.write_all(LOOKUP_MAGIC)?;
+    body.write_all(omitted.magic())?;
     body.write_all(&ngrams.to_le_bytes())?;
     body.write_all(&block_count.to_le_bytes())?;
     body.write_all(&(BLOCK_SIZE as u64).to_le_bytes())?;
@@ -346,6 +388,7 @@ fn write_lookup(
         bail!("encoded key metadata does not match postings");
     }
     directory.flush()?;
+    omitted.append(&mut body)?;
     body.flush()?;
     Ok(postings_offset)
 }
@@ -357,10 +400,13 @@ pub fn load(index_dir: &Path, meta: &SegmentMeta) -> Result<Segment> {
     let lookup = unsafe { Mmap::map(&lookup_file)? };
     // SAFETY: published segment files are immutable.
     let postings = unsafe { Mmap::map(&postings_file)? };
-    validate(&lookup, &postings)?;
+    let (omissions, lookup_end) = Omissions::read(&lookup)?;
+    validate(&lookup[..lookup_end], &postings)?;
     Ok(Segment {
         meta: meta.clone(),
         lookup,
+        lookup_end,
+        omissions,
         postings,
     })
 }
@@ -380,7 +426,13 @@ impl Segment {
         }
     }
 
-    pub fn postings(&self, hash: ngram::GramHash) -> Result<Vec<u32>> {
+    /// None means no constraint. A retained key overrides a Bloom collision.
+    pub fn candidates(&self, hash: ngram::GramHash) -> Result<Option<Vec<u32>>> {
+        let ids = self.postings(hash)?;
+        Ok((!ids.is_empty() || !self.omissions.contains(hash)).then_some(ids))
+    }
+
+    fn postings(&self, hash: ngram::GramHash) -> Result<Vec<u32>> {
         let block_count = read_u64(&self.lookup[16..24]) as usize;
         let mut low = 0;
         let mut high = block_count;
@@ -406,12 +458,12 @@ impl Segment {
     ) -> Result<Vec<u32>> {
         let block = block_descriptor(&self.lookup, block_index);
         let stream_end = if block_index + 1 == block_count {
-            self.lookup.len()
+            self.lookup_end
         } else {
             block_descriptor(&self.lookup, block_index + 1).stream_offset as usize
         };
         let stream_offset = block.stream_offset as usize;
-        if stream_offset > stream_end || stream_end > self.lookup.len() {
+        if stream_offset > stream_end || stream_end > self.lookup_end {
             bail!("invalid lookup block offset; rebuild the index");
         }
         let mut stream = lookup::Stream::new(
@@ -497,7 +549,7 @@ impl Records<'_> {
                 }
                 let descriptor = block_descriptor(&self.segment.lookup, self.block);
                 let end = if self.block + 1 == blocks {
-                    self.segment.lookup.len()
+                    self.segment.lookup_end
                 } else {
                     block_descriptor(&self.segment.lookup, self.block + 1).stream_offset as usize
                 };
@@ -568,9 +620,10 @@ impl Iterator for Records<'_> {
     }
 }
 
-// Return the number of gaps per packed block. Zero denotes plain varints.
 fn validate(lookup: &[u8], postings: &[u8]) -> Result<()> {
-    if lookup.len() < HEADER_SIZE || !lookup.starts_with(LOOKUP_MAGIC) {
+    if lookup.len() < HEADER_SIZE
+        || !(lookup.starts_with(LOOKUP_MAGIC) || lookup.starts_with(FILTERED_MAGIC))
+    {
         bail!("invalid lookup segment; rebuild the index");
     }
     if !postings.starts_with(POSTINGS_MAGIC) {

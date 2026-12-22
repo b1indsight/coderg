@@ -308,3 +308,36 @@ fn large_search_tracks_changes_and_recovers_from_an_invalid_event_cursor() {
     assert_eq!(recovered.stdout, b"fourth:1\n");
     assert_ne!(fs::read(&checkpoint).unwrap(), b"broken");
 }
+
+#[test]
+fn omitted_terms_preserve_alternatives_and_survive_compaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // The base omits pub. A later delta retains it, so merging only the
+    // delta's IDs would hide every unchanged match in the base.
+    for id in 0..32 {
+        fs::write(root.join(format!("{id}.rs")), "pub fn fn").unwrap();
+    }
+    fs::write(root.join("hit.rs"), "pub XYZ").unwrap();
+    fs::write(root.join("other.rs"), "XYZ").unwrap();
+    let search = |pattern| {
+        let result = coderg(root, &["search", "-l", pattern]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    assert_eq!(search("pub.*XYZ"), "hit.rs\n");
+    assert_eq!(search("pub").lines().count(), 33);
+    assert_eq!(search("pub|XYZ").lines().count(), 34);
+    assert_eq!(search("fn ").lines().count(), 32);
+    fs::write(root.join("added.rs"), "pub XYZ").unwrap();
+    fs::remove_file(root.join("0.rs")).unwrap();
+    fs::write(root.join("1.rs"), "changed").unwrap();
+    assert_eq!(search("pub").lines().count(), 32);
+    assert!(coderg(root, &["compact"]).status.success());
+    assert_eq!(search("pub").lines().count(), 32);
+    assert_eq!(search("pub.*XYZ"), "hit.rs\nadded.rs\n");
+}

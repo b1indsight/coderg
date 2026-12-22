@@ -30,7 +30,7 @@ pub(crate) mod events;
 
 mod snapshots;
 
-const VERSION: u32 = 9;
+const VERSION: u32 = 10;
 // Small snapshots do not amortize the parallel walker's worker startup and
 // shutdown costs. This hint only selects how to walk; every file is checked.
 const MAX_SERIAL_WALK_FILES: usize = 512;
@@ -200,7 +200,7 @@ fn rebuild(
             .enumerate()
             .map(|(id, state)| (id as u32, state)),
     )?;
-    let segment = postings.write_with_durability(segment_id, durable)?;
+    let segment = postings.write(segment_id, durable, indexed.len())?;
     let sync_on_growth =
         !durable && compaction::bytes(index_dir, &segment)? >= compaction::MIN_GENERATIONAL_BYTES;
     if sync_on_growth {
@@ -444,12 +444,12 @@ fn write_incremental(
     manifest.generation += 1;
     update_identity(&mut manifest, identity);
     manifest.source_state = current_state;
+    if has_changes {
+        manifest
+            .segments
+            .push(changes.write(segment_id, !small, manifest.source_state.len())?);
+    }
     let summary = if small {
-        if has_changes {
-            manifest
-                .segments
-                .push(changes.write_with_durability(segment_id, false)?);
-        }
         // Count every appended segment, including obsolete versions, just as
         // the old update path retained them until a rebuild. B is excluded.
         if compaction::small_rebuild_due(index_dir, &manifest)? {
@@ -458,9 +458,6 @@ fn write_incremental(
         }
         compaction::Summary::default()
     } else {
-        if has_changes {
-            manifest.segments.push(changes.write(segment_id)?);
-        }
         compaction::prune(&mut manifest);
         let inputs = compaction::automatic_plan(index_dir, &manifest)?;
         if inputs.is_empty() {
@@ -643,16 +640,18 @@ pub fn load_for_search(path: &Path, requested_index_dir: Option<&Path>) -> Resul
 // the rest of a long query.
 fn intersect_segment(
     keys: &[ngram::GramHash],
-    mut load: impl FnMut(ngram::GramHash) -> Result<Vec<u32>>,
-) -> Result<Vec<u32>> {
+    mut load: impl FnMut(ngram::GramHash) -> Result<Option<Vec<u32>>>,
+) -> Result<Option<Vec<u32>>> {
     const BATCH: usize = 8;
     let mut candidates: Option<Vec<u32>> = None;
     for batch in keys.chunks(BATCH) {
         let mut lists = Vec::with_capacity(batch.len());
         for &key in batch {
-            let ids = load(key)?;
+            let Some(ids) = load(key)? else {
+                continue;
+            };
             if ids.is_empty() {
-                return Ok(Vec::new());
+                return Ok(Some(Vec::new()));
             }
             lists.push(ids);
         }
@@ -677,11 +676,11 @@ fn intersect_segment(
                 });
             }
             if current.is_empty() {
-                return Ok(Vec::new());
+                return Ok(Some(Vec::new()));
             }
         }
     }
-    Ok(candidates.unwrap_or_default())
+    Ok(candidates)
 }
 
 impl DiskIndex {
@@ -733,17 +732,18 @@ impl DiskIndex {
         self.postings_all(&[hash])
     }
 
+    /// Sorted live candidates. Omitted keys cannot rule out any document in their segment.
     pub fn postings_all(&self, keys: &[ngram::GramHash]) -> Result<Vec<u32>> {
         // A live document belongs to exactly one segment. Intersect there
         // before consulting the manifest, never combining different revisions.
         let mut current = Vec::new();
         for segment in &self.segments {
             let ids = if let [key] = keys {
-                segment.postings(*key)?
+                segment.candidates(*key)?
             } else {
-                intersect_segment(keys, |key| segment.postings(key))?
+                intersect_segment(keys, |key| segment.candidates(key))?
             };
-            for id in ids {
+            for id in ids.unwrap_or_else(|| self.all_document_ids()) {
                 if self.is_live(id, Some(segment.meta.id))? {
                     current.push(id);
                 }
@@ -1034,29 +1034,32 @@ mod tests {
     #[test]
     fn segment_intersection_handles_skew_and_stops_before_the_next_batch() {
         let ids = intersect_segment(&[1, 2, 3], |key| {
-            Ok(match key {
+            Ok(Some(match key {
                 1 => (0..1000).collect(),
                 2 => vec![2, 7, 999, 1001],
                 3 => vec![0, 7, 999],
                 _ => unreachable!(),
-            })
+            }))
         })
+        .unwrap()
         .unwrap();
         assert_eq!(ids, [7, 999]);
         let keys: Vec<_> = (0..128).collect();
         assert!(
             intersect_segment(&keys, |key| {
                 assert!(key < 8);
-                Ok(vec![key])
+                Ok(Some(vec![key]))
             })
+            .unwrap()
             .unwrap()
             .is_empty()
         );
         assert!(
             intersect_segment(&keys, |key| {
                 assert_eq!(key, 0);
-                Ok(vec![])
+                Ok(Some(vec![]))
             })
+            .unwrap()
             .unwrap()
             .is_empty()
         );

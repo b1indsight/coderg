@@ -7,15 +7,15 @@
 
 ## 方案
 
-按不可变段统计文件数。单段全量构建覆盖整个语料。增量段单独计数，跨段总数超限的键可能保留到合并时再过滤。先试 T = 4096，作为实验起点，暂不增加 CLI 参数。
+按不可变段统计文件数。单段全量构建覆盖整个语料。增量段单独计数，跨段总数超限的键可能保留到合并时再过滤。T = max(32, floor(N / 4))，N 是本次仓库快照纳入索引流程的文件总数（含随后判为不可搜索的文件）。增量写入也用整个快照的文件数。32 的下限避免小项目中偶尔出现的键触发全扫描。参见[阈值实验](../gram-frequency-benchmark.md)。
 
 ### 验收示例
 
-在空目录中准备单段语料。以下预期以 T = 4096 为例。
+在空目录中准备单段语料。以下例子中 N = 34，T = 32。
 
 ```sh
 mkdir corpus
-for i in $(seq 1 4096); do echo 'pub fn fn' > "corpus/$i.rs"; done
+for i in $(seq 1 32); do echo 'pub fn fn' > "corpus/$i.rs"; done
 echo 'pub XYZ' > corpus/hit.rs
 echo 'XYZ' > corpus/other.rs
 coderg search -l 'pub.*XYZ' corpus
@@ -24,9 +24,11 @@ coderg search -l 'pub|XYZ' corpus
 coderg search -l 'fn ' corpus
 ```
 
-- 基线保存 pub 的 4097 个文件 ID。实验版的查找表和倒排数据中都没有 pub。三个字节的 `fn ` 恰好覆盖 4096 个文件，仍须保留。另测单文件内重复超过 T 次仍只占一个 ID。
-- 第一条查询跳过 pub，以 XYZ 选出两个文件，最终只返回 hit.rs。第二条没有可用键，验证该段全部可搜索文件并返回 4097 个。第三条保留两个分支的可能命中，返回 4098 个。第四条返回 4096 个。
+- 基线保存 pub 的 33 个文件 ID。实验版的查找表和倒排数据中都没有 pub。三个字节的 `fn ` 恰好覆盖 32 个文件，仍须保留。同一文件重复出现的键只占一个 ID。
+- 第一条查询跳过 pub，以 XYZ 选出两个文件，最终只返回 hit.rs。第二条没有可用键，验证该段全部可搜索文件并返回 33 个。第三条保留两个分支的可能命中，返回 34 个。第四条返回 32 个。
 - 再加入含 pub 的增量文件，验证旧段省略、新段保留时，合并前后都能找到新旧匹配。覆盖删除、替换、历史快照、空段及全部键均被过滤的段。
+
+对应[命令行测试](../../tests/cli.rs)中的 `omitted_terms_preserve_alternatives_and_survive_compaction`、[内存和外排边界测试](../../src/build.rs)以及[历史快照测试](../../tests/commit_snapshots.rs)。
 
 ### 跨模块契约和行为
 
@@ -40,15 +42,15 @@ coderg search -l 'fn ' corpus
 
 ```rust
 // Segment lookup distinguishes an omitted constraint from an empty list.
-enum PostingLookup { Omitted, Ids(Vec<u32>) }
-fn postings(&self, key: GramHash) -> Result<PostingLookup>
+// None is omitted, Some(vec![]) is absent.
+fn candidates(&self, key: GramHash) -> Result<Option<Vec<u32>>>
 // DiskIndex returns sorted live candidates, including fallback documents.
 fn postings_all(&self, keys: &[GramHash]) -> Result<Vec<u32>>
 ```
 
 ### 效果判定
 
-用[基准套件](../../benches/README.md)中可用的真实项目和上述边界语料，对比未过滤基线与多个文件数阈值（1024、4096、16384）。固定语料版本、构建预算和查询集。记录省略键数、lookup 与 postings 字节、过滤器开销、总索引大小、构建耗时和峰值 RSS。交替跑热查询，比较候选文件数、验证字节、延迟中位数和 p95，单列纯高频、混合、缺键和分支查询。核对基线与 rg 输出，报告节省空间对应的查询回退和建议阈值。
+用[基准套件](../../benches/README.md)中可用的真实项目和上述边界语料，对比未过滤基线与多个文件比例（10%、25%、50%）。固定语料版本、构建预算和查询集。记录省略键数、lookup 与 postings 字节、过滤器开销、总索引大小、构建耗时和峰值 RSS。交替跑热查询，比较候选文件数、验证字节、延迟中位数和 p95，单列纯高频、混合、缺键和分支查询。核对基线与 rg 输出，报告节省空间对应的查询回退和建议阈值。
 
 ### 其他方案
 

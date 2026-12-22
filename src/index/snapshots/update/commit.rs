@@ -134,7 +134,10 @@ impl Update<'_> {
             self.directory,
             self.budget,
             &pending_base,
-            self.durable,
+            SegmentOutput {
+                durable: self.durable,
+                files: base.documents.iter().flatten().count(),
+            },
             &files.contents,
         )? {
             for file in files {

@@ -67,7 +67,10 @@ impl Update<'_> {
             directory,
             budget,
             &pending_work,
-            durable,
+            SegmentOutput {
+                durable,
+                files: current.len(),
+            },
             contents,
         )? {
             for file in files {

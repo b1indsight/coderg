@@ -23,8 +23,13 @@ letter pairs rank higher, with deterministic hash tie-breaking. See the
 [weighting rules](docs/letter-frequency-weights.md) and
 [index size comparison](docs/sparse-key-count.md#separator-weights).
 
-Index v9 preserves case. Search automatically rebuilds indexes from earlier
-versions, including experimental v8 indexes, unless
+Index v10 preserves case. Each new segment omits keys found in more than
+25% of the snapshot's files, with a minimum cutoff of 32 files. Search skips
+omitted terms and scans the segment's live text files if no other constraint
+remains. Common short queries can slow down. See the [measurements](docs/gram-frequency-benchmark.md).
+
+Search automatically rebuilds indexes from earlier
+versions unless
 `--no-refresh` is set, in which case it rejects them. The [Chromium comparison](docs/chromium-ascii-folding.md)
 shows how folding ASCII case affected candidate counts and search latency.
 
@@ -75,8 +80,7 @@ The [build optimization overview](docs/index-build-evolution.md) compares the
 original implementation with the current pipeline and summarizes measured gains.
 
 Each lookup block uses a type bitmap and fixed-width inline document IDs
-when they take less space than tagged varints. Existing lookup blocks remain
-readable. See the [lookup format](docs/implemented-optimizations.md#41-排序分块和压缩).
+when they take less space than tagged varints. See the [lookup format](docs/implemented-optimizations.md#41-排序分块和压缩).
 
 New postings use [adaptive bit packing](docs/implemented-optimizations.md#41-排序分块和压缩)
 for blocks of 16 document ID gaps. The reader also accepts 128-gap blocks
