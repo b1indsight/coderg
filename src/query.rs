@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use regex_syntax::{
     ParserBuilder,
     hir::{
-        Hir, HirKind,
+        Class, Hir, HirKind,
         literal::{ExtractKind, Extractor},
     },
 };
@@ -23,6 +23,24 @@ pub fn literal_strategies(pattern: &str, ignore_case: bool) -> Result<Vec<GramGr
     Ok(search_plan(pattern, ignore_case)?.0)
 }
 
+// Collapse simple ASCII case pairs before extraction so long identifiers
+// don't require exponentially many alternatives. Leave larger classes (e.g.
+// K/k/Kelvin sign) intact for the bounded Unicode extractor.
+fn ascii_pair(part: &Hir) -> Option<u8> {
+    let HirKind::Class(Class::Unicode(class)) = part.kind() else {
+        return None;
+    };
+    let [upper, lower] = class.ranges() else {
+        return None;
+    };
+    let ch = upper.start();
+    (ch.is_ascii_uppercase()
+        && upper.end() == ch
+        && lower.start() == ch.to_ascii_lowercase()
+        && lower.start() == lower.end())
+    .then_some(lower.start() as u8)
+}
+
 /// Intersect groups, union branches within a group, intersect grams within a
 /// branch. An empty plan means there is no safe index filter.
 /// The optional literal must occur in every matching line.
@@ -34,22 +52,47 @@ pub fn search_plan(pattern: &str, ignore_case: bool) -> Result<(Vec<GramGroup>, 
         .build()
         .parse(pattern)
         .with_context(|| format!("invalid regular expression {pattern:?}"))?;
+    let mut folded = false;
+    let hir = if let HirKind::Concat(parts) = hir.kind()
+        && parts.iter().any(|p| ascii_pair(p).is_some())
+    {
+        folded = true;
+        Hir::concat(
+            parts
+                .iter()
+                .map(|p| match ascii_pair(p) {
+                    Some(byte) => Hir::literal([byte]),
+                    None => p.clone(),
+                })
+                .collect(),
+        )
+    } else {
+        hir
+    };
     let mut strategies = Vec::new();
     let mut required = None;
     for mut literals in required_literal_groups(&hir) {
-        let covers: Vec<_> = literals
-            .iter()
-            .map(|literal| ngram::covering_hashes(literal, MAX_INDEX_LOOKUPS))
-            .collect();
-        push_strategy(covers, &mut strategies);
+        // Keep original bytes for the case-sensitive line prefilter. A
+        // literal synthesized by collapsing a class is only valid in the index.
         // Only a singleton OR group guarantees one literal on every branch.
-        if let [literal] = literals.as_slice()
+        if !folded
+            && let [literal] = literals.as_slice()
             && required
                 .as_ref()
                 .is_none_or(|prev: &Vec<u8>| prev.len() < literal.len())
         {
-            required = literals.pop();
+            required = Some(literal.clone());
         }
+        for literal in &mut literals {
+            literal.make_ascii_lowercase();
+        }
+        literals.sort_unstable();
+        literals.dedup();
+        let covers = literals
+            .iter()
+            .map(|s| ngram::covering_hashes(s, MAX_INDEX_LOOKUPS))
+            .collect();
+        push_strategy(covers, &mut strategies);
     }
     Ok((strategies, required))
 }
@@ -200,7 +243,7 @@ fn push_strategy(covers: GramGroup, strategies: &mut Vec<GramGroup>) {
 }
 
 pub fn fixed_strategy(literal: &[u8]) -> Vec<GramGroup> {
-    let cover = ngram::covering_hashes(literal, MAX_INDEX_LOOKUPS);
+    let cover = ngram::covering_hashes(&literal.to_ascii_lowercase(), MAX_INDEX_LOOKUPS);
     if cover.is_empty() {
         Vec::new()
     } else {
@@ -227,7 +270,7 @@ mod tests {
                 continue;
             }
             matching += 1;
-            let hashes = ngram::hashes_for_document(document);
+            let hashes = ngram::hashes_for_document(&document.to_ascii_lowercase());
             for alternatives in &strategies {
                 assert!(
                     alternatives
@@ -444,6 +487,21 @@ mod tests {
     fn unbounded_prefix_can_use_suffix() {
         let strategies = literal_strategies(".*needle", false).unwrap();
         assert!(strategies.iter().any(|strategy| !strategy.is_empty()));
+    }
+
+    #[test]
+    fn folded_keys_do_not_become_case_sensitive_line_filters() {
+        let expected = fixed_strategy(b"patternid");
+        assert!(!expected.is_empty());
+        assert_eq!(fixed_strategy(b"PatternID"), expected);
+        let (keys, literal) = search_plan("PatternID", false).unwrap();
+        assert_eq!(keys, expected);
+        assert_eq!(literal.as_deref(), Some(b"PatternID".as_slice()));
+        for pattern in ["(?i)PatternID", "[Pp]atternID", "PatternID|patternid"] {
+            let (keys, literal) = search_plan(pattern, false).unwrap();
+            assert_eq!(keys, expected, "{pattern}");
+            assert!(literal.is_none(), "{pattern}");
+        }
     }
 
     #[test]

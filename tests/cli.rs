@@ -154,6 +154,10 @@ fn case_insensitive_index_search_agrees_with_regex_matching() {
     let original_manifest = fs::read(&manifest_path).unwrap();
     for (pattern, ignore_case, fixed) in [
         ("AsyncMock", true, false),
+        ("AsyncMock", false, true),
+        ("ASYNCMOCK", false, false),
+        ("[Aa]syncMock", false, false),
+        ("AsyncMock", true, true),
         (r"\b(cuda|rocm)\b", true, false),
         ("kelvin|sigma|σσσ", true, false),
         ("(?:foo|x)", true, false),

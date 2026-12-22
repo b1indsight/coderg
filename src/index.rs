@@ -31,8 +31,8 @@ pub(crate) mod events;
 #[path = "index/snapshots.rs"]
 mod snapshots;
 
-// Keep compatibility with the original v7 separator-weighted 3–24 byte index.
-const VERSION: u32 = 7;
+// v8 folds ASCII before selecting and hashing sparse grams.
+const VERSION: u32 = 8;
 // Small snapshots do not amortize the parallel walker's worker startup and
 // shutdown costs. This hint only selects how to walk; every file is checked.
 const MAX_SERIAL_WALK_FILES: usize = 512;
@@ -579,6 +579,8 @@ fn read_chunks(mut file: impl Read, mut emit: impl FnMut(&[u8]) -> Result<()>) -
         if retained > 0 && len == retained {
             break;
         }
+        // The overlap retained from the previous chunk is already folded.
+        bytes[retained..len].make_ascii_lowercase();
         emit(&bytes[..len])?;
         if len < bytes.len() {
             break;
@@ -1183,7 +1185,7 @@ mod tests {
             assert!(batches >= 1, "even an empty text file is searchable");
             assert_eq!(
                 actual,
-                ngram::hashes_for_document(&bytes[..len]),
+                ngram::hashes_for_document(&bytes[..len].to_ascii_lowercase()),
                 "length {len}"
             );
         }
@@ -1200,7 +1202,10 @@ mod tests {
             if nul_position < 8192 {
                 assert!(actual.is_empty());
             } else {
-                assert_eq!(actual, ngram::hashes_for_document(&bytes));
+                assert_eq!(
+                    actual,
+                    ngram::hashes_for_document(&bytes.to_ascii_lowercase())
+                );
             }
         }
     }

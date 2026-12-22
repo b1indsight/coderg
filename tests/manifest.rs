@@ -197,8 +197,8 @@ fn run(root: &Path, args: &[&str]) -> std::process::Output {
 
 #[test]
 fn incompatible_gram_versions_require_rebuild_before_searching() {
-    for incompatible in [4, 5, 6, 8] {
-        check_version_rebuild(7, incompatible);
+    for incompatible in [4, 5, 6, 7, 9] {
+        check_version_rebuild(8, incompatible);
     }
 }
 

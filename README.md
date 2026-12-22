@@ -23,7 +23,9 @@ letter pairs rank higher, with deterministic hash tie-breaking. See the
 [weighting rules](docs/letter-frequency-weights.md) and
 [index size comparison](docs/sparse-key-count.md#separator-weights).
 
-Index logic v7 reuses existing v7 indexes. Search automatically rebuilds
+Index logic v8 lowercases ASCII bytes before selecting grams for both documents
+and queries. Matching still uses the original bytes. See the [small-repository
+comparison](docs/ascii-folding.md) for the trade-off. Search automatically rebuilds
 incompatible indexes unless `--no-refresh` is set, in which case it rejects them.
 
 ## Install
@@ -184,8 +186,8 @@ The [remaining design gaps with Cursor](docs/cursor-design-gaps.md) distinguish
 documented algorithm differences from engineering follow-ups and outline the
 next experiments.
 
-Case-insensitive searches reuse the same index by looking up bounded Unicode
-case variants. Each extracted fragment has at most 128 alternatives, and a query
+Case-insensitive searches share the folded index and look up bounded Unicode
+variants where ASCII folding alone cannot cover the alternatives. Each extracted fragment has at most 128 alternatives, and a query
 reads at most 128 distinct index keys. Complete alternative lists are unioned;
 required fragments are intersected. For queries requiring every key within
 budget, each segment intersects the shortest posting lists first in batches of
@@ -216,7 +218,7 @@ coderg with ripgrep 16.0.0 on unchanged source trees. Each cell sums the
 median times of six file-list queries in milliseconds. Coderg used existing
 indexes with default refresh enabled. Initial indexing time is excluded.
 
-| Corpus | main (`bf85557`) | Unweighted separators (v5) | Current default (v7) | rg |
+| Corpus | main (`bf85557`) | Unweighted separators (v5) | Separator weights (v7) | rg |
 | --- | ---: | ---: | ---: | ---: |
 | vLLM | 232.05 | 227.00 | 231.14 | 594.05 |
 | Chromium | 1,393.69 | 1,077.18 | 1,024.41 | 53,119.38 |

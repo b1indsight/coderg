@@ -7,7 +7,7 @@ use git2::{ObjectType, Oid, Repository};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 type BlobId = [u8; 20];
-const CACHE_VERSION: u32 = 3;
+const CACHE_VERSION: u32 = 4;
 const MAX_SNAPSHOTS: usize = 8;
 const MAX_OVERLAY_SEGMENTS: usize = 8;
 
