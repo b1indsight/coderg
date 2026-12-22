@@ -149,9 +149,36 @@ pub fn build(
     let index_dir = resolve_index_dir(&root, requested_index_dir);
     prepare_index_dir(&root, &index_dir)?;
     let _writer = writer_lock(&index_dir)?;
+    build_under_writer_lock(root, &index_dir, budget)
+}
+
+/// Called only after the initial search load failed and released its reader lock.
+pub fn recover_for_search(
+    path: &Path,
+    requested_index_dir: Option<&Path>,
+    budget: MemoryBudget,
+) -> Result<DiskIndex> {
+    let root = resolve_root(path)?;
+    let index_dir = resolve_index_dir(&root, requested_index_dir);
+    prepare_index_dir(&root, &index_dir)?;
+    let _writer = writer_lock(&index_dir)?;
+    // Another process may have published a usable index while we waited.
+    match load_for_search(&root, Some(&index_dir)) {
+        Ok(index) => return Ok(index),
+        Err(error) => eprintln!("coderg: building index ({error})"),
+    }
+    build_under_writer_lock(root, &index_dir, budget)?;
+    load_for_search(path, Some(&index_dir))
+}
+
+fn build_under_writer_lock(
+    root: PathBuf,
+    index_dir: &Path,
+    budget: MemoryBudget,
+) -> Result<BuildSummary> {
     #[cfg(target_os = "macos")]
     let cursor = events::Cursor::capture(&root);
-    let source_state = collect_files(&root, &index_dir, None)?;
+    let source_state = collect_files(&root, index_dir, None)?;
     #[cfg(target_os = "macos")]
     let large = source_state.len() > events::THRESHOLD;
     let repository_state = git_state::identity(&root)?;
@@ -170,13 +197,13 @@ pub fn build(
     };
     update_identity(&mut manifest, repository_state);
     let result = if manifest.git_tree.is_some() {
-        snapshots::build(&index_dir, budget, manifest)
+        snapshots::build(index_dir, budget, manifest)
     } else {
-        rebuild(&index_dir, budget, manifest, true)
+        rebuild(index_dir, budget, manifest, true)
     }?;
     #[cfg(target_os = "macos")]
     if large && let Some(cursor) = cursor {
-        cursor.save_current(&index_dir);
+        cursor.save_current(index_dir);
     }
     Ok(result)
 }
@@ -808,8 +835,39 @@ fn writer_lock(index_dir: &Path) -> Result<File> {
         .truncate(false)
         .open(index_dir.join("write.lock"))
         .context("cannot open index writer lock")?;
-    file.lock().context("cannot lock index writer")?;
-    Ok(file)
+    use std::{
+        fs::TryLockError,
+        time::{Duration, Instant},
+    };
+
+    let timeout_ms = match std::env::var("CODERG_WRITE_LOCK_TIMEOUT_MS") {
+        Ok(value) => value
+            .parse::<u64>()
+            .context("invalid CODERG_WRITE_LOCK_TIMEOUT_MS")?,
+        Err(std::env::VarError::NotPresent) => 120_000,
+        Err(error) => return Err(error).context("invalid CODERG_WRITE_LOCK_TIMEOUT_MS"),
+    };
+    let timeout = Duration::from_millis(timeout_ms);
+    let start = Instant::now();
+    let mut delay = Duration::from_millis(1);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::Error(error)) => {
+                return Err(error).context("cannot lock index writer");
+            }
+            Err(TryLockError::WouldBlock) => {}
+        }
+        let remaining = timeout.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            bail!(
+                "timed out after {timeout_ms} ms waiting for {}",
+                index_dir.join("write.lock").display()
+            );
+        }
+        std::thread::sleep(delay.min(remaining));
+        delay = (delay * 2).min(Duration::from_millis(50));
+    }
 }
 
 fn prepare_index_dir(root: &Path, index_dir: &Path) -> Result<()> {

@@ -424,3 +424,72 @@ fn obsolete_full_compaction_flag_is_rejected() {
     assert_eq!(output.status.code(), Some(2));
     assert!(!root.path().join(".coderg-index").exists());
 }
+
+#[test]
+fn concurrent_first_searches_build_once() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("source.txt"), "cold needle\n").unwrap();
+    let directory = root.path().join(".coderg-index");
+    fs::create_dir(&directory).unwrap();
+    let writer = fs::File::create(directory.join("write.lock")).unwrap();
+    writer.lock().unwrap();
+    let children: Vec<_> = (0..6)
+        .map(|_| {
+            Command::new(env!("CARGO_BIN_EXE_coderg"))
+                .args(["search", "cold needle"])
+                .arg(root.path())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    // Queue the first searches behind a writer before allowing publication.
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    drop(writer);
+    let mut builds = 0;
+    for child in children {
+        let output = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("cold needle"));
+        builds += stderr.matches("building index").count();
+    }
+    assert_eq!(builds, 1);
+    let first = manifest(root.path()).segments[0].id;
+    run(root.path(), &["index"]);
+    assert_ne!(manifest(root.path()).segments[0].id, first);
+}
+
+#[test]
+fn writer_timeout_preserves_index_and_allows_retry() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source.txt");
+    fs::write(&source, "original\n").unwrap();
+    run(root.path(), &["index"]);
+    let generation = manifest(root.path()).generation;
+    let writer = fs::File::open(root.path().join(".coderg-index/write.lock")).unwrap();
+    writer.lock().unwrap();
+    fs::write(source, "updated needle\n").unwrap();
+    let mut search = Command::new(env!("CARGO_BIN_EXE_coderg"));
+    search
+        .args(["search", "updated needle"])
+        .arg(root.path())
+        .env("CODERG_WRITE_LOCK_TIMEOUT_MS", "25");
+    let output = search.output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("timed out after 25 ms") && stderr.contains("write.lock"),
+        "{stderr}"
+    );
+    assert_eq!(manifest(root.path()).generation, generation);
+    drop(writer);
+    let output = search
+        .env("CODERG_WRITE_LOCK_TIMEOUT_MS", "0")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("updated needle"));
+    assert_eq!(manifest(root.path()).generation, generation + 1);
+}
