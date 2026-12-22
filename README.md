@@ -91,6 +91,9 @@ committing already-indexed content can reuse the postings by reference.
 With a committed Git HEAD, the first tree stays pinned. Each newly observed
 tree adds a sparse delta against a known parent or the last observed tree.
 Searches reuse the flattened view until HEAD or the worktree changes.
+Above 32 live workspace segments, refresh merges smaller segments into a
+query checkpoint. Up to eight checkpoints are retained independently of
+the original commit deltas.
 See [commit snapshots](docs/commit-snapshots.md) for retention and recovery.
 
 ### Maintenance without a committed Git HEAD

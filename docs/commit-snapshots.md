@@ -22,7 +22,7 @@ history.
 
 ## Reusing the active tree
 
-The v5 `snapshots/state.bin` records the committed version of each document
+The `snapshots/state.bin` format introduced in v5 records the committed version of each document
 covered by O, including deletions. A missing committed version marks a
 worktree-only addition. It also records metadata for committed segments that
 are entirely hidden by O. Applying these entries to the previous manifest
@@ -58,14 +58,30 @@ Refresh installs the verified view under the writer lock without a second search
 
 All observed trees and their referenced segments remain pinned until an explicit
 `coderg index` starts a new epoch. History can grow without a fixed disk limit.
-History switches scale with chain depth. Refresh still processes the active
-manifest and the retained GC root set. Automatic
-merging applies only to O when new extraction takes it above eight segments.
-Manual compaction can consolidate the current search view while preserving
-historical layers. Publication collects files unreachable from history and
-the active view.
+Refresh still processes the active manifest and retained GC roots.
 
-Existing search manifests
+### Workspace checkpoints
+
+When a refreshed committed view contains more than 32 live W segments, the
+writer merges the smallest inputs first, targeting 16 W segments. Each batch
+reads at most 32 inputs. The writer excludes pinned B segments and applies O
+only after merging. Large historical views may require several synchronous
+batches. The active view can therefore cost more to refresh on a merge.
+
+A checkpoint in `snapshots/<epoch>-<tree>.view.bin` stores the complete
+committed mapping and segment references. The original tree delta remains
+independent. When resolving an old tree, the reader can stop at a checkpoint
+on its parent chain. An invalid checkpoint falls back to the original layers.
+The v6 state tracks up to eight checkpoints in creation order. A ninth evicts
+the oldest checkpoint. An evicted tree can be reconstructed from its deltas.
+This limits the count of derived views, not their total bytes.
+
+Automatic O merging remains independent and runs when new extraction takes
+it above eight segments. Manual compaction can consolidate the current search
+view while preserving historical layers. GC retains files referenced by the
+active manifest, overlay undo entries, immutable history or cached checkpoints.
+
+Existing v5 state upgrades with an empty checkpoint list. Search manifests
 remain readable. The first update with incompatible or invalid state starts a
 fresh epoch at the current tree. If a parent is unavailable, a complete mapping
 can be built directly from Git and the worktree.

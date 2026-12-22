@@ -7,12 +7,15 @@ use git2::{ObjectType, Oid, Repository};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 type BlobId = [u8; 20];
-const CACHE_VERSION: u32 = 5;
+const CACHE_VERSION: u32 = 6;
+const MAX_CHECKPOINTS: usize = 8;
+const MAX_WORKSPACE_SEGMENTS: usize = 32;
 const MAX_OVERLAY_SEGMENTS: usize = 8;
 
 pub struct Stats {
     pub commits: usize,
     pub workspace_segments: usize,
+    pub workspace_limit: usize,
     pub workspace_bytes: u64,
     pub retained_trees: usize,
     pub retained_bytes: u64,
@@ -23,13 +26,32 @@ pub struct Stats {
 }
 
 pub(super) fn stats(directory: &Path, manifest: &Manifest) -> Result<Option<Stats>> {
-    let Some(Published { state, .. }) = state_for(directory, manifest)? else {
+    let Some(Published {
+        state,
+        undo,
+        checkpoints,
+    }) = state_for(directory, manifest)?
+    else {
         return Ok(None);
     };
-    let Some(base) = snapshot_for(directory, &state, &state.active, manifest, &[]) else {
+    let Some(base) = undo
+        .as_ref()
+        .and_then(|patch| patch.restore(directory, manifest, &state.oids, &[]))
+        .or_else(|| {
+            snapshot_for(
+                directory,
+                &state,
+                &state.active,
+                manifest,
+                &[],
+                &checkpoints,
+            )
+        })
+    else {
         return Ok(None);
     };
-    let Some(baseline) = snapshot_for(directory, &state, &state.baseline, manifest, &[]) else {
+    let Some(baseline) = snapshot_for(directory, &state, &state.baseline, manifest, &[], &[])
+    else {
         return Ok(None);
     };
     let pinned: HashSet<_> = baseline.segments.iter().map(|s| s.id).collect();
@@ -57,6 +79,7 @@ pub(super) fn stats(directory: &Path, manifest: &Manifest) -> Result<Option<Stat
         retained_trees: state.roots.len(),
         commits: state.commits.len(),
         workspace_segments: workspace.len(),
+        workspace_limit: MAX_WORKSPACE_SEGMENTS,
         workspace_bytes: workspace
             .iter()
             .map(|s| compaction::bytes(directory, s))
@@ -96,6 +119,18 @@ struct State {
 struct Published {
     state: State,
     undo: Option<OverlayUndo>,
+    // FIFO of derived query views. The underlying delta chain is independent.
+    checkpoints: Vec<Checkpoint>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Checkpoint {
+    tree: String,
+    files: Vec<PathBuf>,
+}
+
+fn checkpoint_path(directory: &Path, epoch: u64, tree: &str) -> PathBuf {
+    snapshot_path(directory, epoch, tree).with_extension("view.bin")
 }
 
 #[derive(Serialize, Deserialize)]
@@ -244,14 +279,31 @@ fn snapshot_path(directory: &Path, epoch: u64, tree: &str) -> PathBuf {
 
 fn state_for(directory: &Path, manifest: &Manifest) -> Result<Option<Published>> {
     let path = state_path(directory);
-    let published = read::<Published>(&path).or_else(|| {
-        let mut state: State = read(&path)?;
-        if state.version != 4 {
-            return None;
-        }
-        state.version = CACHE_VERSION;
-        Some(Published { state, undo: None })
-    });
+    let published = read::<Published>(&path)
+        .or_else(|| {
+            let (mut state, undo): (State, Option<OverlayUndo>) = read(&path)?;
+            if state.version != 5 {
+                return None;
+            }
+            state.version = CACHE_VERSION;
+            Some(Published {
+                state,
+                undo,
+                checkpoints: Vec::new(),
+            })
+        })
+        .or_else(|| {
+            let mut state: State = read(&path)?;
+            if state.version != 4 {
+                return None;
+            }
+            state.version = CACHE_VERSION;
+            Some(Published {
+                state,
+                undo: None,
+                checkpoints: Vec::new(),
+            })
+        });
     Ok(published.filter(|Published { state, .. }| {
         state.version == CACHE_VERSION
             && state.oids.len() == manifest.documents.len()
@@ -275,6 +327,35 @@ fn snapshot_for(
     tree: &str,
     manifest: &Manifest,
     validated: &[segment::Segment],
+    checkpoints: &[Checkpoint],
+) -> Option<Snapshot> {
+    if !checkpoints.is_empty() {
+        let mut hit = false;
+        let view = resolve_chain(directory, state, tree, manifest, validated, |id| {
+            if checkpoints.iter().any(|c| c.tree == id) {
+                hit = true;
+                checkpoint_path(directory, state.epoch, id)
+            } else {
+                snapshot_path(directory, state.epoch, id)
+            }
+        });
+        if view.is_some() || !hit {
+            return view;
+        }
+    }
+    // A damaged checkpoint must not invalidate the immutable history.
+    resolve_chain(directory, state, tree, manifest, validated, |id| {
+        snapshot_path(directory, state.epoch, id)
+    })
+}
+
+fn resolve_chain(
+    directory: &Path,
+    state: &State,
+    tree: &str,
+    manifest: &Manifest,
+    validated: &[segment::Segment],
+    mut path: impl FnMut(&str) -> PathBuf,
 ) -> Option<Snapshot> {
     // Walk newest first. A deletion resolves an ID just as a replacement does.
     let mut snapshot = Snapshot::default();
@@ -288,7 +369,7 @@ fn snapshot_for(
         }
         #[cfg(all(test, unix))]
         LAYER_READS.set(LAYER_READS.get() + 1);
-        let layer: Layer = read(&snapshot_path(directory, state.epoch, &id))?;
+        let layer: Layer = read(&path(&id))?;
         if layer.root != manifest.root
             || layer.tree != id
             || layer.registry.epoch != state.epoch
@@ -632,6 +713,61 @@ pub(super) fn refresh(
     })
 }
 
+// Consolidate the committed view before applying O. The original snapshot
+// remains the source for the history layer, so these outputs are disposable.
+fn workspace_view(
+    directory: &Path,
+    manifest: &Manifest,
+    state: &State,
+    head: &Snapshot,
+) -> Result<Option<Snapshot>> {
+    if head.segments.len() <= MAX_WORKSPACE_SEGMENTS {
+        return Ok(None);
+    }
+    let Some(pinned) = state.roots.get(&state.baseline) else {
+        return Ok(None);
+    };
+    let mut candidates = head
+        .segments
+        .iter()
+        .filter(|s| !pinned.contains(&s.lookup))
+        .map(|s| Ok((compaction::bytes(directory, s)?, s.id)))
+        .collect::<Result<Vec<_>>>()?;
+    if candidates.len() <= MAX_WORKSPACE_SEGMENTS {
+        return Ok(None);
+    }
+    // Prefer small inputs so a growing checkpoint isn't rewritten for every
+    // batch of tiny edits. A cold historical view can require several batches.
+    let mut clean = manifest.clone();
+    clean.segments.clone_from(&head.segments);
+    for (doc, cached) in clean.documents.iter_mut().zip(&head.documents) {
+        if let Some(cached) = cached {
+            doc.clone_from(&cached.document);
+        } else {
+            doc.active = false;
+        }
+    }
+    while candidates.len() > MAX_WORKSPACE_SEGMENTS {
+        candidates.sort_unstable();
+        let count =
+            (candidates.len() - MAX_WORKSPACE_SEGMENTS / 2 + 1).min(compaction::MAX_MERGE_INPUTS);
+        let inputs: Vec<_> = candidates.drain(..count).map(|(_, id)| id).collect();
+        let id = next_segment_id(directory);
+        let merged = compaction::merge(directory, &mut clean, &inputs, id)?;
+        candidates.push((merged.output_bytes, id));
+    }
+    let mut documents = head.documents.clone();
+    for (cached, doc) in documents.iter_mut().zip(clean.documents) {
+        if let Some(cached) = cached {
+            cached.document.segment_id = doc.segment_id;
+        }
+    }
+    Ok(Some(Snapshot {
+        documents,
+        segments: clean.segments,
+    }))
+}
+
 fn update(
     directory: &Path,
     budget: MemoryBudget,
@@ -648,7 +784,12 @@ fn update(
         .flatten();
     let tree_id = manifest.git_tree.clone().context("missing Git tree")?;
     let head = manifest.git_head.clone().context("missing Git HEAD")?;
-    let Published { mut state, undo } = cached.unwrap_or_else(|| Published {
+    let Published {
+        mut state,
+        undo,
+        mut checkpoints,
+    } = cached.unwrap_or_else(|| Published {
+        checkpoints: Vec::new(),
         undo: None,
         state: State {
             version: CACHE_VERSION,
@@ -792,7 +933,7 @@ fn update(
         {
             return Some(snapshot);
         }
-        snapshot_for(directory, &state, id, &manifest, validated)
+        snapshot_for(directory, &state, id, &manifest, validated, &checkpoints)
     };
     let cached_base = resolve(&tree_id);
     let base_missing = cached_base.is_none();
@@ -980,7 +1121,7 @@ fn update(
         }
         metas.insert(meta.id, meta);
     }
-    let base_ids: HashSet<_> = base
+    let mut base_ids: HashSet<_> = base
         .documents
         .iter()
         .flatten()
@@ -993,6 +1134,46 @@ fn update(
         .cloned()
         .collect();
     base.segments.sort_unstable_by_key(|s| s.id);
+    let mut history = None;
+    if let Some(view) = workspace_view(directory, &manifest, &state, &base)? {
+        base_ids = view.segments.iter().map(|s| s.id).collect();
+        for meta in &view.segments {
+            metas.entry(meta.id).or_insert_with(|| meta.clone());
+        }
+        // Store a complete committed mapping so descendants can stop walking
+        // at this tree even after an older checkpoint has been evicted.
+        let checkpoint = Layer {
+            root: manifest.root.clone(),
+            tree: tree_id.clone(),
+            parent: None,
+            registry: registry.clone(),
+            changes: view
+                .documents
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| d.is_some())
+                .map(|(id, d)| (id, d.clone()))
+                .collect(),
+            segments: view.segments.clone(),
+        };
+        write(
+            &checkpoint_path(directory, state.epoch, &tree_id),
+            &checkpoint,
+        )?;
+        checkpoints.retain(|c| c.tree != tree_id);
+        checkpoints.push(Checkpoint {
+            tree: tree_id.clone(),
+            files: view
+                .segments
+                .iter()
+                .flat_map(|s| [s.lookup.clone(), s.postings.clone()])
+                .collect(),
+        });
+        if checkpoints.len() > MAX_CHECKPOINTS {
+            checkpoints.remove(0);
+        }
+        history = Some(std::mem::replace(&mut base, view));
+    }
 
     for document in &mut manifest.documents {
         document.active = false;
@@ -1073,7 +1254,7 @@ fn update(
     } else {
         compaction::Summary::default()
     };
-    // B and W are immutable. Only O is eligible for automatic merging.
+    // Publish the query view separately from the immutable tree delta.
     manifest.source_state = current;
     if !initial {
         manifest.generation += 1;
@@ -1088,6 +1269,7 @@ fn update(
     state.active.clone_from(&tree_id);
     state.commits.insert(head, tree_id.clone());
     if base_missing {
+        let mut base = history.unwrap_or(base);
         let mut changes: Vec<_> = changes
             .into_keys()
             .map(|id| (id, base.documents[id].take()))
@@ -1120,6 +1302,7 @@ fn update(
         write(&snapshot_path(directory, state.epoch, &tree_id), &layer)?;
     }
     let published = Published {
+        checkpoints,
         state,
         undo: Some(undo),
     };
@@ -1129,7 +1312,7 @@ fn update(
         &encoded_manifest,
         durable,
     )?;
-    collect_garbage_with_state(directory, &manifest, &published.state)?;
+    collect_garbage_with_state(directory, &manifest, &published)?;
     Ok((manifest, indexed, reused, summary))
 }
 
@@ -1150,20 +1333,40 @@ pub(super) fn compacted(directory: &Path, manifest: &mut Manifest) -> Result<Vec
 /// Writers hold write.lock; readers hold read.lock only while opening mmaps.
 /// Unix mappings survive unlink. Other platforms defer segment reclamation.
 pub(super) fn collect_garbage(directory: &Path, manifest: &Manifest) -> Result<()> {
-    let Some(Published { state, .. }) = state_for(directory, manifest)? else {
+    let Some(published) = state_for(directory, manifest)? else {
         return Ok(());
     };
-    collect_garbage_with_state(directory, manifest, &state)
+    collect_garbage_with_state(directory, manifest, &published)
 }
 
-fn collect_garbage_with_state(directory: &Path, manifest: &Manifest, state: &State) -> Result<()> {
+fn collect_garbage_with_state(
+    directory: &Path,
+    manifest: &Manifest,
+    published: &Published,
+) -> Result<()> {
+    let Published {
+        state,
+        undo,
+        checkpoints,
+    } = published;
     {
         let mut live: HashSet<PathBuf> = manifest
             .segments
             .iter()
             .flat_map(|s| [s.lookup.clone(), s.postings.clone()])
             .collect();
+        // An overlay can hide every document in a W checkpoint.
+        if let Some(patch) = undo {
+            for meta in &patch.hidden_segments {
+                live.insert(meta.lookup.clone());
+                live.insert(meta.postings.clone());
+            }
+        }
         let mut roots = HashSet::from([state_path(directory)]);
+        for checkpoint in checkpoints {
+            roots.insert(checkpoint_path(directory, state.epoch, &checkpoint.tree));
+            live.extend(checkpoint.files.iter().cloned());
+        }
         for (tree, segments) in &state.roots {
             roots.insert(snapshot_path(directory, state.epoch, tree));
             live.extend(segments.iter().cloned());
@@ -1275,6 +1478,27 @@ mod tests {
     }
 
     #[test]
+    fn v5_upgrade_preserves_undo_and_history() {
+        let (_temp, directory, mut index) = cached_index();
+        let budget = "32".parse().unwrap();
+        let path = index.manifest.root.join("x");
+        let original = index.manifest.segments.clone();
+        fs::write(&path, "dirty version").unwrap();
+        super::super::refresh(&mut index, Some(&directory), budget).unwrap();
+        let mut old = state_for(&directory, &index.manifest).unwrap().unwrap();
+        old.state.version = 5;
+        write(&state_path(&directory), &(&old.state, old.undo)).unwrap();
+        LAYER_READS.set(0);
+        fs::write(path, "original needle\n").unwrap();
+        super::super::refresh(&mut index, Some(&directory), budget).unwrap();
+        assert_eq!(LAYER_READS.get(), 0);
+        assert_eq!(index.manifest.segments, original);
+        let upgraded = state_for(&directory, &index.manifest).unwrap().unwrap();
+        assert_eq!(upgraded.state.epoch, old.state.epoch);
+        assert!(upgraded.checkpoints.is_empty());
+    }
+
+    #[test]
     fn v4_replays_once_and_keeps_the_baseline() {
         let (_temp, directory, mut index) = cached_index();
         let mut old = state_for(&directory, &index.manifest)
@@ -1357,12 +1581,32 @@ mod tests {
         let mut snapshot: Layer = read(&path).unwrap();
         snapshot.registry.digest[0] ^= 1;
         write(&path, &snapshot).unwrap();
-        assert!(snapshot_for(&directory, &state, tree, &index.manifest, &index.segments).is_none());
+        assert!(
+            snapshot_for(
+                &directory,
+                &state,
+                tree,
+                &index.manifest,
+                &index.segments,
+                &[]
+            )
+            .is_none()
+        );
         snapshot.registry.digest[0] ^= 1;
         // Matching ID alone must never bypass opening a distinct segment.
         snapshot.segments[0].lookup = "segments/missing.lookup".into();
         write(&path, &snapshot).unwrap();
-        assert!(snapshot_for(&directory, &state, tree, &index.manifest, &index.segments).is_none());
+        assert!(
+            snapshot_for(
+                &directory,
+                &state,
+                tree,
+                &index.manifest,
+                &index.segments,
+                &[]
+            )
+            .is_none()
+        );
     }
 
     #[test]

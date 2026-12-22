@@ -206,6 +206,10 @@ fn run() -> Result<()> {
                 println!("workspace bytes: {}", cache.workspace_bytes);
                 println!("overlay segments: {}", cache.overlay_segments);
                 println!("overlay bytes: {}", cache.overlay_bytes);
+                println!(
+                    "automatic workspace segment limit: {}",
+                    cache.workspace_limit
+                );
                 println!("automatic overlay segment limit: 8");
             } else {
                 println!("middle segments: {}", stats.middle_segments);

@@ -558,3 +558,123 @@ fn branches_share_baseline_and_only_observed_commits_create_layers() {
     }
     assert_eq!(fs::read(baseline).unwrap(), original);
 }
+
+#[test]
+fn workspace_checkpoints_survive_overlay_and_are_collected_on_eviction() {
+    let temp = repository();
+    let root = temp.path();
+    let directory = root.join(".coderg-index");
+    fs::write(root.join("anchor"), "stable anchor\n").unwrap();
+    let baseline = commit(root);
+    matches(root, "stable", &["anchor"]);
+    let pinned = manifest(root).segments;
+    let mut paths = Vec::new();
+    let mut first = String::new();
+    let mut latest = String::new();
+    for n in 0..33 {
+        let name = format!("file{n:02}");
+        fs::write(root.join(&name), format!("workspace item{n:02}\n")).unwrap();
+        latest = commit(root);
+        if n == 0 {
+            first = latest.clone();
+        }
+        paths.push(name);
+        matches(
+            root,
+            "workspace",
+            &paths.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        if n == 31 {
+            assert_eq!(manifest(root).segments.len(), pinned.len() + 32);
+        }
+    }
+    let compact = manifest(root);
+    assert_eq!(compact.segments.len(), pinned.len() + 16);
+    for meta in &pinned {
+        assert!(compact.segments.contains(meta));
+    }
+    let checkpoint = compact
+        .segments
+        .iter()
+        .find(|s| {
+            compact
+                .documents
+                .iter()
+                .filter(|d| d.segment_id == s.id)
+                .count()
+                > 1
+                && !pinned.contains(s)
+        })
+        .unwrap();
+    let covered: Vec<_> = compact
+        .documents
+        .iter()
+        .filter(|d| d.segment_id == checkpoint.id)
+        .map(|d| d.path.to_str().unwrap())
+        .collect();
+    for path in &covered {
+        fs::write(root.join(path), "dirty overlay\n").unwrap();
+    }
+    let mut expected = covered.clone();
+    expected.sort_unstable();
+    matches(root, "dirty", &expected);
+    assert!(!manifest(root).segments.contains(checkpoint));
+    assert!(directory.join(&checkpoint.lookup).exists());
+    let stats = run(root, &["stats"]);
+    let stats = String::from_utf8(stats.stdout).unwrap();
+    assert!(stats.contains("workspace segments: 16"), "{stats}");
+    assert!(stats.contains("overlay segments: 1"), "{stats}");
+    git(root, &["restore", "."]);
+    let all: Vec<_> = paths.iter().map(String::as_str).collect();
+    assert!(matches(root, "workspace", &all).contains("0 extracted"));
+    assert!(manifest(root).segments.contains(checkpoint));
+    git(root, &["checkout", "--detach", &first]);
+    assert!(matches(root, "workspace", &["file00"]).contains("0 extracted"));
+    git(root, &["checkout", "--detach", &baseline]);
+    matches(root, "workspace", &[]);
+    assert_eq!(manifest(root).segments, pinned);
+    git(root, &["checkout", "--detach", &latest]);
+    assert!(matches(root, "workspace", &all).contains("0 extracted"));
+    assert_eq!(manifest(root).segments.len(), pinned.len() + 16);
+    assert!(manifest(root).segments.contains(checkpoint));
+
+    // Create independent checkpoints from the same 32-segment parent.
+    let parent = git(root, &["rev-parse", "HEAD^"]);
+    for n in 0..8 {
+        git(root, &["checkout", "--detach", &parent]);
+        fs::write(root.join("branch"), format!("branch marker {n}\n")).unwrap();
+        commit(root);
+        matches(root, "marker", &["branch"]);
+    }
+    let views: Vec<_> = fs::read_dir(directory.join("snapshots"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".view.bin"))
+        .collect();
+    assert_eq!(views.len(), 8);
+    #[cfg(unix)]
+    for file in [&checkpoint.lookup, &checkpoint.postings] {
+        assert!(!directory.join(file).exists());
+    }
+    git(root, &["checkout", "--detach", &latest]);
+    assert!(matches(root, "workspace", &all).contains("0 extracted"));
+    assert_eq!(manifest(root).segments.len(), pinned.len() + 16);
+
+    let tree = git(root, &["rev-parse", "HEAD^{tree}"]);
+    let view = fs::read_dir(directory.join("snapshots"))
+        .unwrap()
+        .flatten()
+        .find(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .ends_with(&format!("{tree}.view.bin"))
+        })
+        .unwrap()
+        .path();
+    git(root, &["checkout", "--detach", &baseline]);
+    matches(root, "workspace", &[]);
+    fs::write(&view, b"broken checkpoint").unwrap();
+    git(root, &["checkout", "--detach", &latest]);
+    assert!(matches(root, "workspace", &all).contains("0 extracted"));
+    assert!(fs::metadata(view).unwrap().len() > 20);
+}
