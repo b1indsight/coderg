@@ -64,10 +64,8 @@ pub fn run(
 
     let mut disk_index = match index::load_for_search(path, requested_index_dir) {
         Ok(index) => index,
-        Err(error) if !options.no_refresh => {
-            eprintln!("coderg: building index ({error})");
-            index::build(path, requested_index_dir, budget)?;
-            index::load_for_search(path, requested_index_dir)?
+        Err(_) if !options.no_refresh => {
+            index::recover_for_search(path, requested_index_dir, budget)?
         }
         Err(error) => return Err(error),
     };

@@ -131,6 +131,12 @@ coderg compact /path/to/repository
 ```
 
 Writers serialize through an OS file lock and atomically replace the manifest.
+Concurrent first searches recheck the index after acquiring the lock so only
+one builds it. Explicit `coderg index` still rebuilds. Writers wait up to
+120 seconds per acquisition by default. Set `CODERG_WRITE_LOCK_TIMEOUT_MS`
+to change the wait in milliseconds (0 tries once). A timeout reports the lock
+path and leaves the current writer running. Do not delete an active lock file.
+
 Unchanged searches read immutable snapshots without that lock. Old segment
 files remain on disk pending garbage collection. See the [final maintenance
 design](docs/generational-index-refresh.md) for rollback examples, merge budgets,
