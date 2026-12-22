@@ -1,6 +1,6 @@
 # Git commit snapshots and worktree overlays
 
-The first observed Git tree forms the fixed baseline (B). Each new tree adds a
+The first observed Git tree forms the initial baseline (B). Each new tree adds a
 workspace layer (W). Uncommitted changes form the worktree overlay (O), including
 staged changes visible on disk and eligible untracked files. The search view
 uses O first, then the newest matching W entry along the selected parent chain,
@@ -62,17 +62,32 @@ Refresh still processes the active manifest and retained GC roots.
 
 ### Workspace checkpoints
 
-When a refreshed committed view contains more than 32 live W segments, the
-writer merges the smallest inputs first, targeting 16 W segments. Each batch
-reads at most 32 inputs. The writer excludes pinned B segments and applies O
-only after merging. Large historical views may require several synchronous
-batches. The active view can therefore cost more to refresh on a merge.
+The byte policy uses the combined lookup and postings lengths of live
+committed segments. B is the current query baseline. The original Git tree
+and its files stay pinned for historical searches.
+
+- When W exceeds 100% of B, merge from the oldest end of W. A merged prefix
+  keeps its age. Each batch includes at most 32 inputs. Stop when W has
+  shrunk by 30% of its starting bytes or only one W segment remains.
+  Incompressible inputs can miss the target. Each batch removes at least
+  one segment from the list.
+- Independently, when the oldest segment reaches 70% of B, merge that
+  segment with the live baseline to publish a new B and finish this pass.
+  If no baseline document survives, the oldest segment becomes B directly.
+- Apply O after maintenance. A worktree-only edit or a cached checkpoint hit
+  does not repeat the merge. Rebuilding a cold historical view can run
+  multiple synchronous batches.
+
+The target applies to W in the active view. Retained history, previous
+checkpoints and intermediate merge outputs can increase total disk usage.
+See [threshold measurements](workspace-byte-policy.md).
 
 A checkpoint in `snapshots/<epoch>-<tree>.view.bin` stores the complete
 committed mapping and segment references. The original tree delta remains
 independent. When resolving an old tree, the reader can stop at a checkpoint
 on its parent chain. An invalid checkpoint falls back to the original layers.
-The v6 state tracks up to eight checkpoints in creation order. A ninth evicts
+The v7 state records the baseline ID, byte size and W order for the active
+view and up to eight checkpoints in creation order. A ninth evicts
 the oldest checkpoint. An evicted tree can be reconstructed from its deltas.
 This limits the count of derived views, not their total bytes.
 
@@ -81,7 +96,8 @@ it above eight segments. Manual compaction can consolidate the current search
 view while preserving historical layers. GC retains files referenced by the
 active manifest, overlay undo entries, immutable history or cached checkpoints.
 
-Existing v5 state upgrades with an empty checkpoint list. Search manifests
+Existing v6 state keeps its checkpoints and initializes the byte layout on
+refresh. Existing v5 state upgrades with an empty checkpoint list. Search manifests
 remain readable. The first update with incompatible or invalid state starts a
 fresh epoch at the current tree. If a parent is unavailable, a complete mapping
 can be built directly from Git and the worktree.

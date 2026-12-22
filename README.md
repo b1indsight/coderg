@@ -12,7 +12,7 @@ It follows the design described in Cursor's
   the original files, so hash collisions and index heuristics cannot create
   incorrect matches;
 - immutable base and delta segments update only changed files;
-- Git searches retain a fixed baseline, observed commit deltas and a worktree
+- Git searches retain the initial tree, observed commit deltas and a worktree
   overlay. Commits can reuse previously indexed bytes.
 - outside committed Git repositories, small bases rebuild at 8 MiB of accumulated deltas; bases of at least 32 MiB
   use B/M generations with a 25% merge threshold.
@@ -91,9 +91,10 @@ committing already-indexed content can reuse the postings by reference.
 With a committed Git HEAD, the first tree stays pinned. Each newly observed
 tree adds a sparse delta against a known parent or the last observed tree.
 Searches reuse the flattened view until HEAD or the worktree changes.
-Above 32 live workspace segments, refresh merges smaller segments into a
-query checkpoint. Up to eight checkpoints are retained independently of
-the original commit deltas.
+When workspace bytes exceed the current baseline, refresh merges oldest
+segments first with a 30% workspace reduction target. An oldest segment at
+70% of the baseline rolls into a new baseline. Up to eight query checkpoints
+are retained independently of the original commit deltas.
 See [commit snapshots](docs/commit-snapshots.md) for retention and recovery.
 
 ### Maintenance without a committed Git HEAD
