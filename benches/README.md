@@ -83,7 +83,7 @@ Missing CLI capabilities fail preflight rather than silently removing a scenario
 | workflow | 1%/50% edits, promotion without rewriting segments, rollback/revisit, dirty/discard, untracked/add/rename/delete/ignore |
 | branches | A1→B1→A2→B2, branch-specific output verification and commit promotion checks |
 | history | Real or generated pinned commits, per-step updates, quarter-progress search checkpoints, rollback/revisit |
-| manifest | Actual manifest search loading through the production View::open, with the production full-read fallback for legacy formats; no format conversion |
+| manifest | Manifest search loading through the production View::open |
 
 Search timing includes a fresh CLI launch, work, output to the null device, and
 exit. Git operations, verification and state preparation are excluded. The
@@ -129,7 +129,7 @@ source branch, commit and dirty snapshot are recorded in run.json.
 
 History steps are kept separate: their costs represent different changes, not
 independent repetitions of one microbenchmark. Manifest records a single `load`
-duration, with cases `search_view` and `search_full_fallback`. On Unix the view
+duration for `search_view`. On Unix the view
 maps the file, parses the header/segment directory, walks records and builds their
 offset table; other platforms use the production buffered view. Measurements use
 the actual index manifest with two warmups and 16 samples in the full preset.

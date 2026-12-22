@@ -195,16 +195,25 @@ fn run() -> Result<()> {
             println!("source bytes: {}", stats.source_bytes);
             println!("n-grams: {}", stats.ngrams);
             println!("segments: {}", stats.segments);
-            println!("middle segments: {}", stats.middle_segments);
-            println!("middle bytes: {}", stats.middle_bytes);
             println!("base bytes: {}", stats.base_bytes);
             println!("generational: {}", stats.generational);
             if let Some(cache) = &stats.snapshot_cache {
                 println!("retained Git snapshots: {}", cache.retained_trees);
                 println!("snapshot cache + segment bytes: {}", cache.retained_bytes);
                 println!("baseline segments: {}", cache.base_segments);
-                println!("automatic overlay segment limit: 8; commit snapshots merge by bytes");
+                println!("observed commits: {}", cache.commits);
+                println!("workspace segments: {}", cache.workspace_segments);
+                println!("workspace bytes: {}", cache.workspace_bytes);
+                println!("overlay segments: {}", cache.overlay_segments);
+                println!("overlay bytes: {}", cache.overlay_bytes);
+                println!(
+                    "automatic workspace byte threshold: {}",
+                    cache.workspace_threshold
+                );
+                println!("automatic overlay segment limit: 8");
             } else {
+                println!("middle segments: {}", stats.middle_segments);
+                println!("middle bytes: {}", stats.middle_bytes);
                 println!(
                     "automatic base compaction threshold bytes: {}",
                     stats.full_compaction_threshold_bytes

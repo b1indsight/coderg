@@ -139,6 +139,9 @@ fn dirty_initialization_partial_commit_and_discard_preserve_base() {
 fn compaction_stable_ids_binary_delete_rename_and_branch_revisit() {
     let temp = repository();
     let root = temp.path();
+    // Leave enough unchanged content that the revisit itself does not roll B.
+    let anchor: String = (0..100).map(|i| format!("stable_{i:04}\n")).collect();
+    fs::write(root.join("stable"), anchor).unwrap();
     fs::write(root.join("a"), "alpha original\n").unwrap();
     fs::write(root.join("z"), "zulu original\n").unwrap();
     let a = commit(root);
@@ -154,16 +157,28 @@ fn compaction_stable_ids_binary_delete_rename_and_branch_revisit() {
     let b = commit(root);
     matches(root, "original", &["m"]);
     matches(root, "hidden", &[]);
+    let inputs = manifest(root).segments;
     let output = run(root, &["compact"]);
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    for _ in 0..3 {
+    assert!(inputs.len() > 1);
+    #[cfg(unix)]
+    for input in inputs {
+        for file in [input.lookup, input.postings] {
+            assert!(!root.join(".coderg-index").join(file).exists());
+        }
+    }
+    for visit in 0..3 {
         git(root, &["reset", "--hard", &a]);
         let log = matches(root, "original", &["a", "z"]);
-        assert!(log.contains("0 extracted"), "{log}");
+        if visit == 0 {
+            assert!(log.contains("2 extracted"), "{log}");
+        } else {
+            assert!(log.contains("0 extracted"), "{log}");
+        }
         let snapshot = manifest(root);
         for (id, path) in ids_a.iter().enumerate() {
             assert_eq!(&snapshot.documents[id].path, path);
@@ -297,7 +312,7 @@ fn subtree_diff_handles_absent_trees_and_untracked_content() {
 }
 
 #[test]
-fn legacy_git_manifest_migrates_and_stale_publication_state_is_rejected() {
+fn stale_publication_state_is_rejected() {
     let temp = repository();
     let root = temp.path();
     fs::write(root.join("x"), "original needle\n").unwrap();
@@ -306,15 +321,6 @@ fn legacy_git_manifest_migrates_and_stale_publication_state_is_rejected() {
     let directory = root.join(".coderg-index");
     let state_path = directory.join("snapshots/state.bin");
     let original_state = fs::read(&state_path).unwrap();
-    let mut legacy = manifest(root);
-    legacy.registry = None;
-    legacy.publication = None;
-    fs::write(
-        directory.join("manifest.bin"),
-        manifest_format::encode(&legacy).unwrap(),
-    )
-    .unwrap();
-    matches(root, "original", &["x"]);
     fs::write(root.join("x"), "updated needle\n").unwrap();
     commit(root);
     matches(root, "updated", &["x"]);
@@ -329,9 +335,13 @@ fn legacy_git_manifest_migrates_and_stale_publication_state_is_rejected() {
 }
 
 #[test]
-fn cache_eviction_corruption_and_unchanged_search_are_safe() {
+fn history_retention_corruption_and_unchanged_search_are_safe() {
     let temp = repository();
     let root = temp.path();
+    // Keep this history below the byte threshold so the test exercises
+    // ordinary delta reuse independently of merge collection.
+    let stable: String = (0..2000).map(|i| format!("anchor_{i:05}\n")).collect();
+    fs::write(root.join("stable"), stable).unwrap();
     fs::write(root.join("x"), "version initial\n").unwrap();
     let a = commit(root);
     matches(root, "initial", &["x"]);
@@ -364,7 +374,19 @@ fn cache_eviction_corruption_and_unchanged_search_are_safe() {
         }
     }
     let cache = root.join(".coderg-index/snapshots");
-    assert!(fs::read_dir(&cache).unwrap().count() <= 9);
+    assert_eq!(
+        fs::read_dir(&cache)
+            .unwrap()
+            .flatten()
+            .filter(|f| !f.file_name().to_string_lossy().ends_with(".view.bin"))
+            .count(),
+        14
+    );
+    let latest = git(root, &["rev-parse", "HEAD"]);
+    git(root, &["checkout", "--detach", &a]);
+    assert!(matches(root, "initial", &["x"]).contains("0 extracted"));
+    git(root, &["checkout", "--detach", &latest]);
+    assert!(matches(root, "token_11", &["added_11", "x"]).contains("0 extracted"));
     let state = cache.join("state.bin");
     let before = fs::read(&state).unwrap();
     let generation = manifest(root).generation;
@@ -420,7 +442,7 @@ fn nonsearchable_documents_do_not_keep_obsolete_segments_in_the_live_view() {
         matches(root, "hidden", &[]);
     }
     git(root, &["checkout", "--detach", &original]);
-    assert!(matches(root, "original", &["x"]).contains("0 extracted"));
+    matches(root, "original", &["x"]);
     matches(root, "hidden", &[]);
 }
 
@@ -508,4 +530,210 @@ fn worktree_dot_git_file_and_empty_repository_are_supported() {
     matches(&path, "second", &["x"]);
     git(&path, &["restore", "x"]);
     assert!(matches(&path, "first", &["x"]).contains("0 extracted"));
+}
+
+#[test]
+fn branches_share_baseline_and_only_observed_commits_create_layers() {
+    let temp = repository();
+    let root = temp.path();
+    fs::write(root.join("x"), "base needle\n").unwrap();
+    let base = commit(root);
+    matches(root, "needle", &["x"]);
+    let cache = root.join(".coderg-index/snapshots");
+    let baseline = fs::read_dir(&cache)
+        .unwrap()
+        .flatten()
+        .find(|entry| entry.file_name() != "state.bin")
+        .unwrap()
+        .path();
+    let original = fs::read(&baseline).unwrap();
+
+    fs::write(root.join("x"), "skipped needle\n").unwrap();
+    commit(root);
+    fs::write(root.join("x"), "left needle\n").unwrap();
+    let left = commit(root);
+    matches(root, "left", &["x"]);
+    git(root, &["checkout", "--detach", &base]);
+    fs::remove_file(root.join("x")).unwrap();
+    fs::write(root.join("y"), "right needle\n").unwrap();
+    commit(root);
+    matches(root, "needle", &["y"]);
+    git(root, &["commit", "--allow-empty", "-m", "same tree"]);
+    let right = git(root, &["rev-parse", "HEAD"]);
+    let before = manifest(root);
+    matches(root, "needle", &["y"]);
+    let after = manifest(root);
+    assert_eq!(before.segments, after.segments);
+    assert_eq!(after.git_head.as_deref(), Some(right.as_str()));
+    let stats = run(root, &["stats"]);
+    let text = String::from_utf8(stats.stdout).unwrap();
+    assert!(text.contains("observed commits: 4"), "{text}");
+    assert!(text.contains("retained Git snapshots: 3"), "{text}");
+    for (head, path) in [(&left, "x"), (&right, "y")] {
+        git(root, &["checkout", "--detach", head]);
+        assert!(matches(root, "needle", &[path]).contains("0 extracted"));
+    }
+    assert_eq!(fs::read(baseline).unwrap(), original);
+}
+
+#[test]
+fn workspace_merge_reclaims_inputs_and_preserves_overlay_undo() {
+    let temp = repository();
+    let root = temp.path();
+    let directory = root.join(".coderg-index");
+    let anchor: String = (0..45)
+        .map(|i| format!("stable anchor key_{i:04}\n"))
+        .collect();
+    fs::write(root.join("anchor"), anchor).unwrap();
+    let baseline = commit(root);
+    matches(root, "stable", &["anchor"]);
+    let pinned = manifest(root).segments;
+    let mut paths = Vec::new();
+    let mut first = String::new();
+    let mut latest = String::new();
+    let mut previous = pinned.clone();
+    for n in 0..100 {
+        let name = format!("file{n:02}");
+        fs::write(root.join(&name), format!("workspace item{n:02}\n")).unwrap();
+        latest = commit(root);
+        if n == 0 {
+            first = latest.clone();
+        }
+        paths.push(name);
+        matches(
+            root,
+            "workspace",
+            &paths.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        let current = manifest(root);
+        if current.segments.len() < pinned.len() + paths.len() {
+            break;
+        }
+        previous = current.segments;
+    }
+    let compact = manifest(root);
+    assert!(compact.segments.len() < pinned.len() + paths.len());
+    for meta in &pinned {
+        assert!(compact.segments.contains(meta));
+    }
+    assert_eq!(
+        fs::read_dir(directory.join("snapshots")).unwrap().count(),
+        2
+    );
+    #[cfg(unix)]
+    {
+        let retired: Vec<_> = previous
+            .iter()
+            .filter(|s| !compact.segments.contains(s))
+            .collect();
+        assert!(!retired.is_empty());
+        for segment in retired {
+            assert!(!directory.join(&segment.lookup).exists());
+            assert!(!directory.join(&segment.postings).exists());
+        }
+        assert_eq!(
+            fs::read_dir(directory.join("segments")).unwrap().count(),
+            2 * compact.segments.len()
+        );
+    }
+    let checkpoint = compact
+        .segments
+        .iter()
+        .find(|s| {
+            compact
+                .documents
+                .iter()
+                .filter(|d| d.segment_id == s.id)
+                .count()
+                > 1
+                && !pinned.contains(s)
+        })
+        .unwrap();
+    let covered: Vec<_> = compact
+        .documents
+        .iter()
+        .filter(|d| d.segment_id == checkpoint.id)
+        .map(|d| d.path.to_str().unwrap())
+        .collect();
+    assert!(covered.contains(&"file00"));
+    for path in &covered {
+        fs::write(root.join(path), "dirty overlay\n").unwrap();
+    }
+    let mut expected = covered.clone();
+    expected.sort_unstable();
+    matches(root, "dirty", &expected);
+    assert!(!manifest(root).segments.contains(checkpoint));
+    assert!(directory.join(&checkpoint.lookup).exists());
+    let stats = run(root, &["stats"]);
+    let stats = String::from_utf8(stats.stdout).unwrap();
+    assert!(
+        stats.contains(&format!(
+            "workspace segments: {}",
+            compact.segments.len() - pinned.len()
+        )),
+        "{stats}"
+    );
+    assert!(stats.contains("overlay segments: 1"), "{stats}");
+    git(root, &["restore", "."]);
+    let all: Vec<_> = paths.iter().map(String::as_str).collect();
+    assert!(matches(root, "workspace", &all).contains("0 extracted"));
+    assert!(manifest(root).segments.contains(checkpoint));
+    git(root, &["checkout", "--detach", &first]);
+    assert!(matches(root, "workspace", &["file00"]).contains("0 extracted"));
+    git(root, &["checkout", "--detach", &baseline]);
+    matches(root, "workspace", &[]);
+    assert_eq!(manifest(root).segments, pinned);
+    git(root, &["checkout", "--detach", &latest]);
+    assert!(matches(root, "workspace", &all).contains("0 extracted"));
+    assert_eq!(manifest(root).segments.len(), compact.segments.len());
+    assert!(manifest(root).segments.contains(checkpoint));
+
+    matches(root, "stable", &["anchor"]);
+}
+
+#[test]
+fn rolled_base_releases_old_files_and_rebuilds_retired_commits() {
+    let temp = repository();
+    let root = temp.path();
+    fs::write(root.join("stable"), "baseline marker\n").unwrap();
+    let first = commit(root);
+    matches(root, "baseline", &["stable"]);
+    let original = manifest(root).segments;
+    let body: String = (0..500)
+        .map(|i| format!("workspace value_{i:04}\n"))
+        .collect();
+    fs::write(root.join("big"), &body).unwrap();
+    let second = commit(root);
+    fs::write(root.join("stable"), "overlay marker\n").unwrap();
+    matches(root, "workspace", &["big"]);
+    matches(root, "overlay", &["stable"]);
+    matches(root, "baseline", &[]);
+    let dirty = manifest(root);
+    assert_eq!(dirty.segments.len(), 2);
+    assert!(!dirty.segments.contains(&original[0]));
+    git(root, &["restore", "stable"]);
+    assert!(matches(root, "baseline", &["stable"]).contains("0 extracted"));
+    let rolled = manifest(root).segments;
+    assert_eq!(rolled.len(), 1);
+    assert_ne!(original, rolled);
+    #[cfg(unix)]
+    for file in [&original[0].lookup, &original[0].postings] {
+        assert!(!root.join(".coderg-index").join(file).exists());
+    }
+    let stats = String::from_utf8(run(root, &["stats"]).stdout).unwrap();
+    assert!(stats.contains("workspace segments: 0"), "{stats}");
+    fs::write(root.join("child"), "small child\n").unwrap();
+    let third = commit(root);
+    matches(root, "child", &["child"]);
+    assert!(manifest(root).segments.contains(&rolled[0]));
+    git(root, &["checkout", "--detach", &first]);
+    matches(root, "workspace", &[]);
+    matches(root, "baseline", &["stable"]);
+    assert_eq!(manifest(root).segments, rolled);
+    git(root, &["checkout", "--detach", &second]);
+    assert!(matches(root, "workspace", &["big"]).contains("0 extracted"));
+    assert_eq!(manifest(root).segments, rolled);
+    git(root, &["checkout", "--detach", &third]);
+    assert!(matches(root, "child", &["child"]).contains("0 extracted"));
+    assert!(manifest(root).segments.contains(&rolled[0]));
 }

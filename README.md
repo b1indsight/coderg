@@ -12,9 +12,9 @@ It follows the design described in Cursor's
   the original files, so hash collisions and index heuristics cannot create
   incorrect matches;
 - immutable base and delta segments update only changed files;
-- already-indexed changes can be committed without reindexing; rollbacks update
-  from the current effective file snapshot;
-- small bases rebuild at 8 MiB of accumulated deltas; bases of at least 32 MiB
+- Git searches use a committed root, subsequent commit deltas and a worktree
+  overlay. Commits can reuse previously indexed bytes.
+- outside committed Git repositories, small bases rebuild at 8 MiB of accumulated deltas; bases of at least 32 MiB
   use B/M generations with a 25% merge threshold.
 
 Sparse grams favor boundaries at ASCII whitespace and punctuation. Pairs
@@ -23,8 +23,8 @@ letter pairs rank higher, with deterministic hash tie-breaking. See the
 [weighting rules](docs/letter-frequency-weights.md) and
 [index size comparison](docs/sparse-key-count.md#separator-weights).
 
-Index logic v7 preserves case and reuses existing v7 indexes. Search automatically
-rebuilds incompatible indexes, including experimental v8 indexes, unless
+Index v9 preserves case. Search automatically rebuilds indexes from earlier
+versions, including experimental v8 indexes, unless
 `--no-refresh` is set, in which case it rejects them. The [Chromium comparison](docs/chromium-ascii-folding.md)
 shows how folding ASCII case affected candidate counts and search latency.
 
@@ -55,10 +55,10 @@ coderg search -c 'TODO' /path/to/repository
 coderg stats /path/to/repository
 ```
 
-Manifests now use a compact binary format. Existing JSON indexes remain readable;
-rebuild with `coderg index` to use the new format immediately, or let the next
-manifest update migrate it. Use `coderg stats /path/to/repository --json` to inspect
-the records. See [format compatibility and the load benchmark](docs/manifest-format.md).
+Only the current binary index format is supported. Run `coderg index` to
+rebuild explicitly. JSON remains available for inspection through
+`coderg stats /path/to/repository --json`. See the
+[format and load benchmark](docs/manifest-format.md).
 
 The default index directory is `<root>/.coderg-index`. Normal `.gitignore`,
 `.ignore`, and global Git ignore rules are respected. Hidden source files are
@@ -86,7 +86,19 @@ existing data. Older binaries cannot read newly written postings.
 The index stores immutable lookup/postings pairs under `segments/`. Every
 document points to the segment containing its current version, so postings
 from older versions are ignored. A normal edit creates one batched delta;
-creating a Git commit for already-indexed content only updates the manifest.
+committing already-indexed content can reuse the postings by reference.
+
+With a committed Git HEAD, each newly observed
+tree adds a sparse delta against a known parent or the last observed tree.
+Searches reuse the flattened view until HEAD or the worktree changes.
+When workspace bytes exceed the current baseline, refresh merges oldest
+segments first with a 30% workspace reduction target. An oldest segment at
+70% of the baseline rolls into a new baseline. A merge publishes a standalone committed snapshot and retires the preceding
+cache history. Revisiting an older tree may require extracting changed files.
+See [commit snapshots](docs/commit-snapshots.md) for retention and recovery.
+
+### Maintenance without a committed Git HEAD
+
 When the base (B) is smaller than **32 MiB**, updates follow the original
 append-only strategy: index changed files into a new delta segment and query
 all referenced segments, ignoring obsolete document versions. When accumulated
@@ -101,10 +113,7 @@ may need rebuilding. If a rebuild grows B to 32 MiB, the new base and manifest
 are synchronized before publication.
 
 At **32 MiB or above**, the first segment is the stable base (B); all later
-segments form the middle incremental generation (M). Normal edits and Git rollbacks update M from
-the complete current file snapshot. Git identity is read through libgit2;
-refresh no longer switches cached tree manifests or rebuilds because of a
-segment-count/changed-file threshold.
+segments form the middle incremental generation (M). Normal edits update M from the complete current file snapshot.
 
 Dead middle-segment references are pruned. Above eight live M segments, a
 refresh can merge up to four similarly sized inputs totaling at most 32 MiB.
@@ -130,7 +139,8 @@ relevant postings from each segment and filters obsolete document versions;
 physical compaction rewrites all participating index records.
 
 `compact --full` is no longer supported; use `index` to rebuild from source.
-Default `stats` reports base/middle bytes, segment counts, `generational`, and
+With Git history, `stats` reports observed commits, retained trees and baseline,
+workspace and overlay sizes. Otherwise `stats` reports base/middle bytes, segment counts, `generational`, and
 `maintenance due`. Below 32 MiB, the middle fields represent accumulated deltas
 and the threshold field means the 8 MiB rebuild threshold. `index bytes` counts
 only the current manifest and its referenced segments. `n-grams` sums distinct
@@ -218,7 +228,7 @@ coderg with ripgrep 16.0.0 on unchanged source trees. Each cell sums the
 median times of six file-list queries in milliseconds. Coderg used existing
 indexes with default refresh enabled. Initial indexing time is excluded.
 
-| Corpus | main (`bf85557`) | Unweighted separators (v5) | Current default (v7) | rg |
+| Corpus | main (`bf85557`) | Unweighted separators (v5) | Weighted separators (v7) | rg |
 | --- | ---: | ---: | ---: | ---: |
 | vLLM | 232.05 | 227.00 | 231.14 | 594.05 |
 | Chromium | 1,393.69 | 1,077.18 | 1,024.41 | 53,119.38 |
@@ -264,10 +274,8 @@ report regeneration and local output management.
 
 Search maps binary manifest records and decodes only the header and segment directory.
 Full metadata decoding is deferred until an update or maintenance operation.
-Legacy manifests remain readable; see [manifest format](docs/manifest-format.md).
+See the [manifest format](docs/manifest-format.md) for details.
 
-Git repositories with a committed HEAD use a committed baseline plus a worktree
-overlay. Committing already indexed bytes publishes snapshot references without
-re-extraction or automatic segment rewriting. The last 8 distinct trees are
-retained; older unreferenced segments are collected. See
-[commit snapshots](docs/commit-snapshots.md) for update, validation and retention rules.
+Git caches retain deltas since the last committed merge. Run `coderg index`
+to start a new epoch and rebuild from scratch.
+See [commit snapshots](docs/commit-snapshots.md) for details.

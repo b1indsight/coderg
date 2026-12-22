@@ -8,7 +8,7 @@ fn fixture() -> format::Manifest {
     format::Manifest {
         registry: None,
         publication: None,
-        version: 4,
+        version: 9,
         root: "/repo".into(),
         generation: 8,
         git_repository: true,
@@ -37,19 +37,17 @@ fn fixture() -> format::Manifest {
 }
 
 #[test]
-fn binary_and_legacy_json_preserve_all_fields() {
-    let value = fixture();
+fn binary_preserves_all_fields_and_rejects_json() {
+    let mut value = fixture();
     let bytes = format::encode(&value).unwrap();
-    assert_eq!(&bytes[..8], b"CDRGMF01");
+    assert_eq!(&bytes[..8], b"CDRGMF02");
+    value.publication = format::publication(&bytes);
     assert_eq!(format::decode(&bytes).unwrap(), value);
-    assert_eq!(
-        format::decode(&serde_json::to_vec_pretty(&value).unwrap()).unwrap(),
-        value
-    );
+    assert!(format::decode(&serde_json::to_vec(&value).unwrap()).is_err());
 }
 
 #[test]
-fn mapped_query_view_preserves_v1_and_v2_semantics_without_owned_records() {
+fn mapped_query_view_preserves_plain_and_git_semantics_without_owned_records() {
     let temp = tempfile::tempdir().unwrap();
     for cached in [false, true] {
         let mut value = fixture();
@@ -65,10 +63,12 @@ fn mapped_query_view_preserves_v1_and_v2_semantics_without_owned_records() {
                 digest: [3; 20],
             });
         }
-        let path = temp.path().join(if cached { "v2.bin" } else { "v1.bin" });
+        let path = temp
+            .path()
+            .join(if cached { "git.bin" } else { "plain.bin" });
         let bytes = format::encode(&value).unwrap();
         fs::write(&path, &bytes).unwrap();
-        let (header, view) = format::view::View::open(&path).unwrap().unwrap();
+        let (header, view) = format::view::View::open(&path).unwrap();
         assert!(header.documents.is_empty());
         assert!(header.source_state.is_empty());
         assert!(header.publication.is_none());
@@ -101,7 +101,7 @@ fn mapped_view_defers_checksum_but_rejects_invalid_layouts() {
     bytes[8] ^= 1;
     let path = temp.path().join("bad-checksum.bin");
     fs::write(&path, &bytes).unwrap();
-    let (_, view) = format::view::View::open(&path).unwrap().unwrap();
+    let (_, view) = format::view::View::open(&path).unwrap();
     assert!(
         view.materialize().is_err(),
         "cache reuse must verify integrity"
@@ -160,7 +160,7 @@ fn cache_manifest_identity_is_verified_and_not_trusted_from_json() {
         assert!(format::decode(&bytes[..length]).is_err());
     }
     let json = serde_json::to_vec(&loaded).unwrap();
-    assert!(format::decode(&json).unwrap().publication.is_none());
+    assert!(format::decode(&json).is_err());
 }
 
 #[test]
@@ -170,14 +170,16 @@ fn rejects_truncation_unknown_versions_and_trailing_data() {
         assert!(format::decode(&bytes[..length]).is_err());
     }
     let mut changed = bytes.clone();
-    changed[7] = b'2';
+    changed[7] = b'1';
     assert!(format::decode(&changed).is_err());
     let mut changed = bytes.clone();
     changed.push(0);
     assert!(format::decode(&changed).is_err());
-    // First string length follows the magic and the u32 schema version.
+    // First string length follows the header, absent registry and the u32 schema version.
     let mut changed = bytes;
-    changed[12..20].copy_from_slice(&u64::MAX.to_le_bytes());
+    changed[33..41].copy_from_slice(&u64::MAX.to_le_bytes());
+    let checksum = git2::Oid::hash_object(git2::ObjectType::Blob, &changed[28..]).unwrap();
+    changed[8..28].copy_from_slice(checksum.as_bytes());
     assert!(format::decode(&changed).is_err());
 }
 
@@ -197,8 +199,8 @@ fn run(root: &Path, args: &[&str]) -> std::process::Output {
 
 #[test]
 fn incompatible_gram_versions_require_rebuild_before_searching() {
-    for incompatible in [4, 5, 6, 8] {
-        check_version_rebuild(7, incompatible);
+    for incompatible in [4, 5, 6, 7, 8, 10] {
+        check_version_rebuild(9, incompatible);
     }
 }
 
@@ -232,7 +234,7 @@ fn check_version_rebuild(current: u32, incompatible: u32) {
 }
 
 #[test]
-fn legacy_index_reads_without_rewrite_then_migrates_on_refresh() {
+fn json_only_index_requires_rebuild() {
     let root = tempfile::tempdir().unwrap();
     fs::write(root.path().join("source.txt"), "old needle\n").unwrap();
     run(root.path(), &["index"]);
@@ -241,36 +243,22 @@ fn legacy_index_reads_without_rewrite_then_migrates_on_refresh() {
     let original = format::read(&binary).unwrap();
     fs::write(&legacy, serde_json::to_vec_pretty(&original).unwrap()).unwrap();
     fs::remove_file(&binary).unwrap();
-    assert_eq!(format::resolve_path(&binary).unwrap(), legacy);
-    assert_eq!(format::read(&binary).unwrap(), original);
-    run(root.path(), &["search", "--no-refresh", "-F", "old needle"]);
-    run(root.path(), &["search", "-F", "old needle"]);
-    run(root.path(), &["stats"]);
-    let exported = run(root.path(), &["stats", "--json"]);
-    assert_eq!(
-        serde_json::from_slice::<format::Manifest>(&exported.stdout).unwrap(),
-        original
-    );
-    assert!(
-        !binary.exists(),
-        "unchanged/read-only searches must not rewrite the index"
-    );
-    fs::write(root.path().join("source.txt"), "new needle changed\n").unwrap();
-    run(root.path(), &["search", "-F", "new needle"]);
-    assert!(binary.exists());
-    assert!(!legacy.exists());
-    assert_ne!(
-        format::read(&binary).unwrap().generation,
-        original.generation
-    );
-    // A corrupt preferred binary must not silently use a stale legacy snapshot.
-    fs::write(&legacy, serde_json::to_vec(&original).unwrap()).unwrap();
-    fs::write(&binary, b"CDRGMF02").unwrap();
-    assert!(format::read(&binary).is_err());
-    let result = Command::new(env!("CARGO_BIN_EXE_coderg"))
-        .args(["search", "--no-refresh", "-F", "new needle"])
+
+    let rejected = Command::new(env!("CARGO_BIN_EXE_coderg"))
+        .args(["search", "--no-refresh", "-F", "old needle"])
         .arg(root.path())
         .output()
         .unwrap();
-    assert_eq!(result.status.code(), Some(2));
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(!binary.exists());
+    let rebuilt = run(root.path(), &["search", "-F", "old needle"]);
+    assert_eq!(rebuilt.stdout, b"source.txt:1:old needle\n");
+    assert!(format::read(&binary).is_ok());
+    let exported = run(root.path(), &["stats", "--json"]);
+    assert_eq!(
+        serde_json::from_slice::<format::Manifest>(&exported.stdout)
+            .unwrap()
+            .documents,
+        format::read(&binary).unwrap().documents
+    );
 }

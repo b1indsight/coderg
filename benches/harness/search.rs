@@ -114,29 +114,16 @@ pub fn manifest(s: &mut Session<'_>) -> Result<()> {
         crate::manifest::read(&path)?;
         for round in 0..s.config.warmup + s.config.samples {
             let start = Instant::now();
-            let (case, elapsed) = match crate::manifest::view::View::open(black_box(&path))? {
-                Some(view) => {
-                    black_box(&view);
-                    let elapsed = start.elapsed();
-                    drop(view);
-                    ("search_view", elapsed)
-                }
-                None => {
-                    // Match load_for_search's legacy-format fallback, including
-                    // the unsuccessful view attempt in the measured duration.
-                    let manifest = crate::manifest::read(black_box(&path))?;
-                    black_box(&manifest);
-                    let elapsed = start.elapsed();
-                    drop(manifest);
-                    ("search_full_fallback", elapsed)
-                }
-            };
+            let view = crate::manifest::view::View::open(black_box(&path))?;
+            black_box(&view);
+            let elapsed = start.elapsed();
+            drop(view);
             if round >= s.config.warmup {
                 // The manifest loader runs in-process using current production code.
                 let variant = "current";
                 s.record(
                     "manifest",
-                    case,
+                    "search_view",
                     variant,
                     round - s.config.warmup,
                     "load",
