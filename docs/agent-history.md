@@ -48,17 +48,24 @@ The tools see the same current bytes, not historical revisions. The comparison
 sorts records and strips a leading `./`, retaining duplicate lines, filenames,
 line numbers, content and exit status. It excludes stderr and timing.
 
-On source revision `9ff6771` with ripgrep 16.0.0, all 247 aligned searches agreed.
-229 returned matches and 18 returned none. This sample does not cover arbitrary
+With ripgrep 16.0.0, all 247 searches agreed using the default hidden-file
+policy of both tools. 229 returned matches and 18 returned none. The replay
+disables ripgrep configuration, color and headings. It does not cover arbitrary
 CLI options, file types or repository ignore rules.
 
-**Default traversal differs.** coderg includes hidden files as described in the
-[README](../README.md#usage). The replay uses `rg --no-config --hidden` with color
-and headings disabled. To reproduce the difference separately, use an empty
-directory containing only a file named `.example.rs` with the line `needle`.
+## Hidden files and subdirectories
+
+The [CLI tests](../tests/cli.rs) cover hidden paths and parent index reuse
+separately from the sample. To reproduce, start with a directory containing
+only `src/.example.rs` with the line `needle`.
 
 ```sh
-rg --no-config -n needle .          # exit 1
-rg --no-config --hidden -n needle . # exit 0, ./.example.rs:1:needle
-coderg search needle .              # exit 0, .example.rs:1:needle
+coderg index .
+rg --no-config -n needle src                 # exit 1
+coderg search --no-refresh needle src        # exit 1
+rg --no-config --hidden -n needle src        # src/.example.rs:1:needle
+coderg search --no-refresh --hidden needle src # .example.rs:1:needle
 ```
+
+Both tools find the same file with `--hidden`. coderg displays paths relative
+to the requested directory and reuses the index in the parent.

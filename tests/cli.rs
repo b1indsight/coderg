@@ -218,6 +218,83 @@ fn case_insensitive_index_search_agrees_with_regex_matching() {
 }
 
 #[test]
+fn subtree_reuses_parent_index_and_filters_before_opening_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let sub = root.join("src");
+    fs::create_dir_all(sub.join(".config")).unwrap();
+    fs::create_dir(root.join("src-old")).unwrap();
+    for file in ["src/.secret", "src/.config/file", "src-old/file"] {
+        fs::write(root.join(file), "needle\n").unwrap();
+    }
+    assert!(coderg(root, &["index"]).status.success());
+
+    // A stale sibling still appears in postings. Opening it would fail the
+    // scoped query, even if output were filtered afterwards.
+    fs::remove_file(root.join("src-old/file")).unwrap();
+    let output = coderg(&sub, &["search", "--no-refresh", "needle"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let output = coderg(
+        &sub,
+        &["search", "--no-refresh", "--hidden", "-l", "needle"],
+    );
+    assert_eq!(output.stdout, b".config/file\n.secret\n");
+    let output = coderg(&sub.join(".config"), &["search", "--no-refresh", "needle"]);
+    assert_eq!(output.stdout, b"file:1:needle\n");
+
+    fs::write(sub.join("visible"), "needle\nneedle\n").unwrap();
+    let output = coderg(&sub, &["search", "-c", "needle"]);
+    assert_eq!(output.stdout, b"visible:2\n");
+    assert!(!sub.join(".coderg-index").exists());
+    let output = coderg(root, &["search", "--no-refresh", "-l", "needle"]);
+    assert_eq!(output.stdout, b"src/visible\n");
+}
+
+#[test]
+fn implicit_index_discovery_stops_at_nested_checkouts() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let sub = root.join("nested");
+    fs::create_dir(&sub).unwrap();
+    fs::write(sub.join("source"), "needle\n").unwrap();
+    assert!(coderg(root, &["index"]).status.success());
+    // A newly created checkout must not inherit the outer checkout's snapshot.
+    fs::create_dir(sub.join(".git")).unwrap();
+    let output = coderg(&sub, &["search", "--no-refresh", "needle"]);
+    assert_eq!(output.status.code(), Some(2));
+
+    let output = coderg(
+        &sub,
+        &[
+            "search",
+            "--index-dir",
+            "../.coderg-index",
+            "--no-refresh",
+            "needle",
+        ],
+    );
+    assert_eq!(output.stdout, b"source:1:needle\n");
+    let unrelated = tempfile::tempdir().unwrap();
+    let directory = root.join(".coderg-index");
+    let output = coderg(
+        unrelated.path(),
+        &[
+            "search",
+            "--index-dir",
+            directory.to_str().unwrap(),
+            "needle",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        coderg(root, &["search", "--no-refresh", "needle"])
+            .status
+            .success()
+    );
+}
+
+#[test]
 fn refresh_tracks_nested_files_and_changed_ignore_rules() {
     let root = tempfile::tempdir().unwrap();
     fs::write(root.path().join(".ignore"), "*.skip\n").unwrap();
@@ -230,7 +307,7 @@ fn refresh_tracks_nested_files_and_changed_ignore_rules() {
         expected.push(format!("shard-{shard:02}/source.txt"));
     }
     let check = |expected: &[String]| {
-        let output = coderg(root.path(), &["search", "-l", "needle"]);
+        let output = coderg(root.path(), &["search", "--hidden", "-l", "needle"]);
         assert!(output.status.success(), "{:?}", output);
         let mut actual: Vec<_> = String::from_utf8(output.stdout)
             .unwrap()

@@ -2,7 +2,7 @@
 
 **Goal**
 
-Measure how often coderg returns the same results as ripgrep for real code searches from local Codex sessions in this repository. Publish a reusable, reviewed sample and account for gaps. Align the observed hidden-path difference with ripgrep for directory searches. Preserve access to hidden sources through `coderg search --hidden`. Keep index coverage and storage unchanged.
+Measure how often coderg returns the same results as ripgrep for real code searches from local Codex sessions in this repository. Publish a reusable, reviewed sample and account for gaps. Align the observed hidden-path difference with ripgrep for directory searches. Preserve access to hidden sources through `coderg search --hidden`. Reuse an existing parent index for subdirectory queries. Keep index coverage and storage unchanged.
 
 ## Plan
 
@@ -22,6 +22,8 @@ coderg search --hidden --no-refresh needle .
 
 Today coderg returns both paths by default. Also check mixed visible and hidden matches, counts, file lists and refreshed files. An explicitly selected hidden directory remains a valid root. Ignore rules and internal index exclusions still apply with `--hidden`.
 
+After `coderg index .`, run `coderg search --no-refresh needle src` with matching files in both src and src-old. Expect only matches below src, displayed relative to src, and no new index in src. A deleted sibling candidate must not cause a read error.
+
 With ripgrep on PATH and a clean checkout, run the [opt-in integration test](../../tests/agent_history.rs) described in the [replay guide](../agent-history.md) from the repository root.
 
 ```sh
@@ -34,7 +36,8 @@ Print the ripgrep version, compared cases, matches, no-hit cases and differences
 
 ### Cross-module interface and behavior
 
-- [CLI parsing](../../src/main.rs) passes a default-false `hidden` field in `search::Options`. In [candidate verification](../../src/search.rs), skip a document before opening it if any component relative to the search root begins with a dot and hidden paths were not requested. This applies to all output modes, candidate strategies and refresh paths. Index construction, statistics and Git snapshots keep the same document set. Existing callers that need the previous results must add `--hidden`.
+- The index loader discovers the nearest manifest up to the Git worktree boundary. Explicit index directories may name an ancestor index. Refresh and replay use the indexed root. Candidate verification strips the requested directory prefix by path component before testing hidden paths and formatting output. See the [CLI tests](../../tests/cli.rs).
+- [CLI parsing](../../src/main.rs) passes a default-false `hidden` field in `search::Options`. In [candidate verification](../../src/search.rs), skip a document before opening it if any component relative to the requested directory begins with a dot and hidden paths were not requested. This applies to all output modes, candidate strategies and refresh paths. Index construction, statistics and Git snapshots keep the same document set. Existing callers that need the previous results must add `--hidden`.
 - Replay history using both tools’ defaults for hidden paths. Keep the [benchmark](../../benches/README.md) covering hidden sources by opting in on coderg versions supporting the flag and retaining the existing invocation for older binaries that already include hidden files. Update the README and [replay guide](../agent-history.md) to distinguish index coverage from search output.
 - During collection, inspect local tool calls with repository working directories, including literal shell commands embedded in Codex exec inputs. Never evaluate historical code. Count identifiable search invocations, exclude ambiguous or dynamic arguments and separate file listings from content searches. Review patterns and paths for sensitive information. Commit only public repository examples, never transcripts, absolute local paths or tool output.
 - Store unique cases by pattern, supported flags and relative scope. Keep the distinction between regex and fixed strings, case options, output modes and limits where observed. Record duplicate and exclusion counts by reason. Label adapted cases separately, including single files isolated under a temporary root. Report unsupported options and scopes as coverage gaps. Keep supplemental controls separate from history.

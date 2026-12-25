@@ -16,6 +16,7 @@ pub struct Variant {
     pub name: String,
     pub binary: PathBuf,
     pub sha256: String,
+    pub supports_hidden: bool,
 }
 
 pub struct Fixture {
@@ -74,6 +75,9 @@ impl Session<'_> {
 
     pub fn search(&self, f: &Fixture, v: usize, q: &Query) -> Command {
         let mut command = self.command(f, v, "search");
+        if self.variants[v].supports_hidden {
+            command.arg("--hidden");
+        }
         command.args(&q.flags);
         command.arg("--").arg(&q.pattern).arg(".");
         command

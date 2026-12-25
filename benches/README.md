@@ -97,7 +97,8 @@ Search jobs are shuffled with a fixed seed, keeping all state-dependent operatio
 ordered. Every ordinary timing is serial. Both coderg and rg use their own default
 thread counts. Correctness compares exit status and complete
 output against `rg --hidden --no-config`, retaining duplicate lines and raw bytes.
-Read-only search checkpoints also assert that the manifest did not change.
+The harness opts into `coderg search --hidden` when available so both tools
+continue to search hidden sources. Read-only search checkpoints also assert that the manifest did not change.
 
 State changes are followed by the same probe query for coderg and rg, with engine
 order shuffled per step. The coderg measurement includes synchronous refresh plus

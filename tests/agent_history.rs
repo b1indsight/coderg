@@ -101,13 +101,7 @@ fn replay_agent_searches() -> Result<()> {
         let mut empty = 0;
         for pattern in &patterns {
             let expected = search(
-                Command::new("rg").args([
-                    "--no-config",
-                    "--hidden",
-                    "--color=never",
-                    "--no-heading",
-                    "-nH",
-                ]),
+                Command::new("rg").args(["--no-config", "--color=never", "--no-heading", "-nH"]),
                 &root,
                 pattern,
                 rg_target,

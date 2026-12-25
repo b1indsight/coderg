@@ -61,6 +61,9 @@ enum Command {
         pattern: String,
         #[arg(default_value = ".")]
         path: PathBuf,
+        /// Include hidden files and directories in search results.
+        #[arg(long)]
+        hidden: bool,
         #[arg(short = 'i', long)]
         ignore_case: bool,
         #[arg(short = 'F', long)]
@@ -122,6 +125,7 @@ fn run() -> Result<()> {
             build,
             pattern,
             path,
+            hidden,
             ignore_case,
             fixed_strings,
             files_with_matches,
@@ -131,6 +135,7 @@ fn run() -> Result<()> {
             no_refresh,
         } => {
             let options = search::Options {
+                hidden,
                 ignore_case,
                 fixed_strings,
                 files_with_matches,

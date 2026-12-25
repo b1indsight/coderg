@@ -643,20 +643,75 @@ fn load_under_reader_lock(root: &Path, index_dir: &Path) -> Result<DiskIndex> {
     })
 }
 
-/// Search-only loader: header and segment directory are owned, file records
-/// remain mapped. Maintenance/statistics continue to use the full loader.
+/// Use the nearest default index within this checkout. Explicit directories
+/// may also point to a parent index, but never repurpose an unrelated index.
+pub fn open_for_scope(
+    scope: &Path,
+    directory: Option<&Path>,
+    no_refresh: bool,
+    budget: MemoryBudget,
+) -> Result<DiskIndex> {
+    let mut root = scope;
+    if directory.is_none() {
+        for ancestor in scope.ancestors() {
+            if resolve_index_dir(ancestor, None)
+                .join(manifest::FILE_NAME)
+                .is_file()
+            {
+                root = ancestor;
+                break;
+            }
+            if ancestor.join(".git").exists() {
+                break;
+            }
+        }
+    }
+    let dir = resolve_index_dir(root, directory);
+    match load_mapped(&dir) {
+        Ok(index) => {
+            let stored = &index.manifest.root;
+            if stored == root || (directory.is_some() && scope.ancestors().any(|p| p == stored)) {
+                return Ok(index);
+            }
+            bail!("index root mismatch for {}", scope.display());
+        }
+        Err(error) if no_refresh => return Err(error),
+        Err(_) => {}
+    }
+    // Segment loading may have failed after a valid parent manifest was read.
+    // Recover that index at its original root, never at the narrower scope.
+    if directory.is_some()
+        && let Ok((manifest, _)) = manifest::view::View::open(&dir.join(manifest::FILE_NAME))
+    {
+        root = scope
+            .ancestors()
+            .find(|p| *p == manifest.root)
+            .context("index root does not contain the search directory")?;
+    }
+    recover_for_search(root, directory, budget)
+}
+
 pub fn load_for_search(path: &Path, requested_index_dir: Option<&Path>) -> Result<DiskIndex> {
     let root = resolve_root(path)?;
-    let directory = resolve_index_dir(&root, requested_index_dir);
-    let _reader = snapshots::reader_lock(&directory)?;
+    let index = load_mapped(&resolve_index_dir(&root, requested_index_dir))?;
+    if index.manifest.root != root {
+        bail!("index root mismatch; rebuild the index");
+    }
+    Ok(index)
+}
+
+/// Search-only loader: header and segment directory are owned, file records
+/// remain mapped. Maintenance/statistics continue to use the full loader.
+fn load_mapped(directory: &Path) -> Result<DiskIndex> {
+    let _reader = snapshots::reader_lock(directory)?;
     let (manifest, mapped) = manifest::view::View::open(&directory.join(manifest::FILE_NAME))?;
-    if manifest.version != VERSION || manifest.root != root {
-        bail!("index format or root mismatch; rebuild the index");
+    if manifest.version != VERSION {
+        bail!("index format mismatch; rebuild the index");
     }
     let segments = manifest
         .segments
         .iter()
-        .map(|meta| segment::load(&directory, meta))
+        .map(|meta| segment::load(directory, meta))
         .collect::<Result<_>>()?;
     Ok(DiskIndex {
         manifest,
