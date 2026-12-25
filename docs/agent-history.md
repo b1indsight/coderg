@@ -1,16 +1,41 @@
 # Replay agent searches against ripgrep
 
-From a clean Git checkout with ripgrep on PATH, run
+## Fixed regression test
+
+Run the [integration script](../tests/agent_history.sh) from the repository root.
+
+```sh
+./tests/agent_history.sh
+```
+
+The script runs `cargo test --locked --test agent_history -- --nocapture`.
+Ordinary `cargo test` also runs the fixed comparison. Once built, the test
+needs no Git executable, ripgrep installation, network or local agent history.
+
+The [compressed JSON baseline](../tests/fixtures/agent_history_baseline.json.gz)
+contains 27 UTF-8 source files from [cf2d8da](https://github.com/b1indsight/coderg/tree/cf2d8dad7f33396b976c4dc29d2d977bd83eba25/src)
+and 247 results from ripgrep 16.0.0 (669cb4c755). Each entry in `results`
+is keyed by scope and exact pattern. It records the exit status and all
+matching lines, including line endings. The 229 successful searches returned
+4,434 records in total. The remaining 18 returned status 1 and no output.
+
+The test checks every query in the [query list](../tests/fixtures/agent_history.json)
+against a distinct saved result and fails if any results are left over.
+Inspect the baseline with `gzip -dc tests/fixtures/agent_history_baseline.json.gz | jq .`.
+Neither test rewrites it. If intentionally updating the sample, capture the
+source files and ripgrep results together and review changes to both.
+
+## Live comparison
+
+To check the current checkout against the installed ripgrep, run
 
 ```sh
 cargo test --locked --test agent_history -- --ignored --nocapture
 ```
 
-The [integration test](../tests/agent_history.rs) prints the ripgrep version and counts
-queries with matches, queries without matches and failures for each scope. A failure
-shows the pattern and scope, exit codes and up to three missing and extra records, or
-the tool error. Fix a missing prerequisite and rerun the same command. Ordinary
-`cargo test` skips this comparison so it can run without ripgrep.
+Both modes use the same [comparison code](../tests/agent_history.rs). A failure
+shows the pattern and scope, exit codes and up to three missing and extra
+records, or the tool error. The script returns a nonzero status on failure.
 
 ## Sample
 
@@ -40,11 +65,11 @@ and private text out of the fixture. Replay requires no local history.
 
 ## What agreement means
 
-The test copies tracked working-tree files into a fresh directory per scope and
+Each test prepares a fresh directory per scope from its source files and
 keeps the index outside it. The 22 directory queries use the requested subtree.
 For 225 file queries ripgrep searches the file directly with `-H` to include
 its name, while coderg searches a directory containing just that file.
-The tools see the same current bytes, not historical revisions. The comparison
+The capture and live comparison use `rg --no-config --color=never --no-heading -nH`. The comparison
 sorts records and strips a leading `./`, retaining duplicate lines, filenames,
 line numbers, content and exit status. It excludes stderr and timing.
 

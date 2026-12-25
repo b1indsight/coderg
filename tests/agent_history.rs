@@ -1,34 +1,85 @@
-//! Replay the reviewed searches with cargo test --test agent_history -- --ignored --nocapture.
+//! Run the frozen searches with tests/agent_history.sh or cargo test --test agent_history.
+//! The ignored test independently compares the working tree with local ripgrep.
 use anyhow::{Context, Result, ensure};
-use std::{collections::BTreeMap, fs, path::Path, process::Command};
+use flate2::read::GzDecoder;
+use serde::Deserialize;
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Component, Path, PathBuf},
+    process::Command,
+};
 
-/// Copy only tracked sources in the requested scope. For a single-file search
-/// the isolated directory gives coderg exactly one searchable file.
-fn fixture(scope: &str, root: &Path) -> Result<()> {
-    let files = Command::new("git")
-        .args(["ls-files", "-z", "--", scope])
-        .output()?;
-    ensure!(
-        files.status.success() && !files.stdout.is_empty(),
-        "missing tracked scope {scope}"
-    );
-    for file in std::str::from_utf8(&files.stdout)?.split_terminator('\0') {
+#[derive(Deserialize)]
+struct Snapshot {
+    revision: String,
+    ripgrep: String,
+    files: BTreeMap<String, String>,
+    results: BTreeMap<String, BTreeMap<String, Recorded>>,
+}
+
+#[derive(Deserialize)]
+struct Recorded {
+    status: i32,
+    lines: Vec<String>,
+}
+
+/// Preserve single-file scopes by giving coderg a directory with just that file.
+/// Return the exact target for the live ripgrep comparison.
+fn fixture(scope: &str, root: &Path, snapshot: Option<&Snapshot>) -> Result<PathBuf> {
+    let files: Vec<String> = if let Some(snapshot) = snapshot {
+        snapshot
+            .files
+            .keys()
+            .filter(|file| Path::new(file).starts_with(scope))
+            .cloned()
+            .collect()
+    } else {
+        let output = Command::new("git")
+            .args(["ls-files", "-z", "--", scope])
+            .output()?;
+        ensure!(output.status.success(), "git ls-files failed for {scope}");
+        std::str::from_utf8(&output.stdout)?
+            .split_terminator('\0')
+            .map(str::to_owned)
+            .collect()
+    };
+    ensure!(!files.is_empty(), "missing tracked scope {scope}");
+    let mut rg_target = PathBuf::from(".");
+    for file in files {
+        let path = Path::new(&file);
+        ensure!(
+            path.components().all(|c| matches!(c, Component::Normal(_))),
+            "invalid fixture path {file}"
+        );
         let relative = if file == scope {
-            Path::new(file).file_name().unwrap().as_ref()
+            rg_target = path.file_name().context("missing filename")?.into();
+            rg_target.as_path()
         } else {
-            Path::new(file).strip_prefix(scope)?
+            path.strip_prefix(scope)?
         };
         let target = root.join(relative);
         fs::create_dir_all(target.parent().unwrap())?;
-        fs::copy(file, target)?;
+        if let Some(snapshot) = snapshot {
+            fs::write(target, &snapshot.files[&file])?;
+        } else {
+            fs::copy(file, target)?;
+        }
     }
-    Ok(())
+    Ok(rg_target)
 }
 
 #[derive(Debug, PartialEq)]
 struct Matches {
     status: i32,
     lines: Vec<Vec<u8>>,
+}
+
+impl Matches {
+    fn new(status: i32, mut lines: Vec<Vec<u8>>) -> Self {
+        lines.sort_unstable();
+        Self { status, lines }
+    }
 }
 
 fn search(command: &mut Command, root: &Path, pattern: &str, target: &Path) -> Result<Matches> {
@@ -44,13 +95,12 @@ fn search(command: &mut Command, root: &Path, pattern: &str, target: &Path) -> R
             String::from_utf8_lossy(&output.stderr)
         );
     };
-    let mut lines: Vec<_> = output
+    let lines = output
         .stdout
         .split_inclusive(|&b| b == b'\n')
         .map(|line| line.strip_prefix(b"./").unwrap_or(line).to_vec())
         .collect();
-    lines.sort_unstable();
-    Ok(Matches { status, lines })
+    Ok(Matches::new(status, lines))
 }
 
 /// Walk sorted outputs in tandem so duplicate records count towards the diff.
@@ -68,10 +118,16 @@ fn sample_difference(left: &Matches, right: &Matches) -> Vec<String> {
 }
 
 #[test]
+fn frozen_agent_searches() -> Result<()> {
+    let bytes = include_bytes!("fixtures/agent_history_baseline.json.gz");
+    let snapshot: Snapshot = serde_json::from_reader(GzDecoder::new(&bytes[..]))?;
+    println!("Frozen {} on {}", snapshot.ripgrep, snapshot.revision);
+    replay(Some(snapshot))
+}
+
+#[test]
 #[ignore = "requires ripgrep and a Git checkout"]
 fn replay_agent_searches() -> Result<()> {
-    let cases: BTreeMap<String, Vec<String>> =
-        serde_json::from_str(include_str!("fixtures/agent_history.json"))?;
     let version = Command::new("rg")
         .arg("--version")
         .output()
@@ -84,28 +140,45 @@ fn replay_agent_searches() -> Result<()> {
             .next()
             .context("missing rg version")?
     );
+    replay(None)
+}
+
+fn replay(mut snapshot: Option<Snapshot>) -> Result<()> {
+    let cases: BTreeMap<String, Vec<String>> =
+        serde_json::from_str(include_str!("fixtures/agent_history.json"))?;
     let mut failures = 0;
     let mut total_hits = 0;
     let mut total_empty = 0;
     for (scope, patterns) in cases {
         let temp = tempfile::tempdir()?;
         let root = temp.path().join("tree");
-        fixture(&scope, &root)?;
-        let path = Path::new(&scope);
-        let rg_target = if path.is_file() {
-            Path::new(path.file_name().unwrap())
-        } else {
-            Path::new(".")
-        };
+        let rg_target = fixture(&scope, &root, snapshot.as_ref())?;
         let mut hits = 0;
         let mut empty = 0;
         for pattern in &patterns {
-            let expected = search(
-                Command::new("rg").args(["--no-config", "--color=never", "--no-heading", "-nH"]),
-                &root,
-                pattern,
-                rg_target,
-            );
+            let expected = if let Some(snapshot) = &mut snapshot {
+                let record = snapshot
+                    .results
+                    .get_mut(&scope)
+                    .and_then(|group| group.remove(pattern))
+                    .with_context(|| format!("missing frozen result for {scope} {pattern:?}"))?;
+                Ok(Matches::new(
+                    record.status,
+                    record.lines.into_iter().map(String::into_bytes).collect(),
+                ))
+            } else {
+                search(
+                    Command::new("rg").args([
+                        "--no-config",
+                        "--color=never",
+                        "--no-heading",
+                        "-nH",
+                    ]),
+                    &root,
+                    pattern,
+                    &rg_target,
+                )
+            };
             let actual = search(
                 Command::new(env!("CARGO_BIN_EXE_coderg"))
                     .args(["search", "--index-dir"])
@@ -141,6 +214,12 @@ fn replay_agent_searches() -> Result<()> {
         failures += failed;
         total_hits += hits;
         total_empty += empty;
+    }
+    if let Some(snapshot) = snapshot {
+        ensure!(
+            snapshot.results.values().all(BTreeMap::is_empty),
+            "unreplayed frozen queries"
+        );
     }
     let compared = total_hits + total_empty + failures;
     println!("{compared} cases, {total_hits} hits, {total_empty} no hits, {failures} failures");

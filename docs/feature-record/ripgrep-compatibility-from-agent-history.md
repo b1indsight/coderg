@@ -20,9 +20,11 @@ coderg search --hidden --no-refresh needle .
 # Both should return both files at line 1 and exit 0.
 ```
 
-Today coderg returns both paths by default. Also check mixed visible and hidden matches, counts, file lists and refreshed files. An explicitly selected hidden directory remains a valid root. Ignore rules and internal index exclusions still apply with `--hidden`.
+Also check mixed visible and hidden matches, counts, file lists and refreshed files. An explicitly selected hidden directory remains a valid root. Ignore rules and internal index exclusions still apply with `--hidden`.
 
 After `coderg index .`, run `coderg search --no-refresh needle src` with matching files in both src and src-old. Expect only matches below src, displayed relative to src, and no new index in src. A deleted sibling candidate must not cause a read error.
+
+Run [the integration script](../../tests/agent_history.sh) to compare the current binary with the fixed ripgrep results on their original source snapshot. Expect every query to have exactly one recorded result. A missing or changed result must fail the test.
 
 With ripgrep on PATH and a clean checkout, run the [opt-in integration test](../../tests/agent_history.rs) described in the [replay guide](../agent-history.md) from the repository root.
 
@@ -41,7 +43,7 @@ Print the ripgrep version, compared cases, matches, no-hit cases and differences
 - Replay history using both tools’ defaults for hidden paths. Keep the [benchmark](../../benches/README.md) covering hidden sources by opting in on coderg versions supporting the flag and retaining the existing invocation for older binaries that already include hidden files. Update the README and [replay guide](../agent-history.md) to distinguish index coverage from search output.
 - During collection, inspect local tool calls with repository working directories, including literal shell commands embedded in Codex exec inputs. Never evaluate historical code. Count identifiable search invocations, exclude ambiguous or dynamic arguments and separate file listings from content searches. Review patterns and paths for sensitive information. Commit only public repository examples, never transcripts, absolute local paths or tool output.
 - Store unique cases by pattern, supported flags and relative scope. Keep the distinction between regex and fixed strings, case options, output modes and limits where observed. Record duplicate and exclusion counts by reason. Label adapted cases separately, including single files isolated under a temporary root. Report unsupported options and scopes as coverage gaps. Keep supplemental controls separate from history.
-- The integration test owns fixture preparation and process comparison. Use tracked source files from the same checkout, with indexes outside the input. Preserve directory scope and exclude the query dataset itself. Invoke both public CLIs with argument arrays. Use ripgrep without user config, colors or headings. Align line numbers with coderg and document any differences from the original defaults, including hidden files. Compare exit codes and sorted output records as bytes, adjusting only known path prefixes and filename display for equivalent scopes. Track default behavior differences separately from aligned comparisons.
+- The integration test owns fixture preparation and process comparison. Use the bundled source snapshot for the default test and tracked working-tree files for live comparison. Keep indexes outside the input. Preserve directory scope and exclude the query dataset itself. Invoke both public CLIs with argument arrays. Use ripgrep without user config, colors or headings. Align line numbers with coderg and document any differences from the original defaults, including hidden files. Compare exit codes and sorted output records as bytes, adjusting only known path prefixes and filename display for equivalent scopes. Track default behavior differences separately from aligned comparisons.
 - Follow the [CLI tests](../../tests/cli.rs) and [benchmark comparison](../../benches/harness/session.rs) conventions. Document collection criteria and the replay command with the test. No changes to the [search architecture](../search-and-indexing.md), benchmark configuration or index format are required.
 
 ### Rejected alternatives and reasons
