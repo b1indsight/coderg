@@ -1,27 +1,27 @@
-# Replay agent searches against ripgrep
+# Ripgrep compatibility tests
 
 ## Fixed regression test
 
-Run the [integration script](../tests/agent_history.sh) from the repository root.
+Run the [integration script](../tests/ripgrep_compatibility.sh) from the repository root.
 
 ```sh
-./tests/agent_history.sh
+./tests/ripgrep_compatibility.sh
 ```
 
-The script runs `cargo test --locked --test agent_history -- --nocapture`.
+The script runs `cargo test --locked --test ripgrep_compatibility -- --nocapture`.
 Ordinary `cargo test` also runs the fixed comparison. Once built, the test
 needs no Git executable, ripgrep installation, network or local agent history.
 
-The [compressed JSON baseline](../tests/fixtures/agent_history_baseline.json.gz)
+The [compressed JSON baseline](../tests/fixtures/ripgrep_compatibility_baseline.json.gz)
 contains 27 UTF-8 source files from [cf2d8da](https://github.com/b1indsight/coderg/tree/cf2d8dad7f33396b976c4dc29d2d977bd83eba25/src)
 and 247 results from ripgrep 16.0.0 (669cb4c755). Each entry in `results`
 is keyed by scope and exact pattern. It records the exit status and all
 matching lines, including line endings. The 229 successful searches returned
 4,434 records in total. The remaining 18 returned status 1 and no output.
 
-The test checks every query in the [query list](../tests/fixtures/agent_history.json)
+The test checks every query in the [query list](../tests/fixtures/ripgrep_compatibility.json)
 against a distinct saved result and fails if any results are left over.
-Inspect the baseline with `gzip -dc tests/fixtures/agent_history_baseline.json.gz | jq .`.
+Inspect the baseline with `gzip -dc tests/fixtures/ripgrep_compatibility_baseline.json.gz | jq .`.
 Neither test rewrites it. If intentionally updating the sample, capture the
 source files and ripgrep results together and review changes to both.
 
@@ -30,16 +30,16 @@ source files and ripgrep results together and review changes to both.
 To check the current checkout against the installed ripgrep, run
 
 ```sh
-cargo test --locked --test agent_history -- --ignored --nocapture
+cargo test --locked --test ripgrep_compatibility -- --ignored --nocapture
 ```
 
-Both modes use the same [comparison code](../tests/agent_history.rs). A failure
+Both modes use the same [comparison code](../tests/ripgrep_compatibility.rs). A failure
 shows the pattern and scope, exit codes and up to three missing and extra
 records, or the tool error. The script returns a nonzero status on failure.
 
 ## Sample
 
-The [fixture](../tests/fixtures/agent_history.json) maps each source path to unique
+The [fixture](../tests/fixtures/ripgrep_compatibility.json) maps each source path to unique
 regexes. Spaces at the end of a pattern are significant. It comes from 30 local
 Codex sessions in coderg checkouts through 2026-12-22. The collector read literal
 command strings in tool inputs without evaluating JavaScript or shell commands.

@@ -1,4 +1,4 @@
-//! Run the frozen searches with tests/agent_history.sh or cargo test --test agent_history.
+//! Run the frozen searches with tests/ripgrep_compatibility.sh or cargo test --test ripgrep_compatibility.
 //! The ignored test independently compares the working tree with local ripgrep.
 use anyhow::{Context, Result, ensure};
 use flate2::read::GzDecoder;
@@ -118,8 +118,8 @@ fn sample_difference(left: &Matches, right: &Matches) -> Vec<String> {
 }
 
 #[test]
-fn frozen_agent_searches() -> Result<()> {
-    let bytes = include_bytes!("fixtures/agent_history_baseline.json.gz");
+fn matches_frozen_ripgrep_results() -> Result<()> {
+    let bytes = include_bytes!("fixtures/ripgrep_compatibility_baseline.json.gz");
     let snapshot: Snapshot = serde_json::from_reader(GzDecoder::new(&bytes[..]))?;
     println!("Frozen {} on {}", snapshot.ripgrep, snapshot.revision);
     replay(Some(snapshot))
@@ -127,7 +127,7 @@ fn frozen_agent_searches() -> Result<()> {
 
 #[test]
 #[ignore = "requires ripgrep and a Git checkout"]
-fn replay_agent_searches() -> Result<()> {
+fn matches_live_ripgrep_results() -> Result<()> {
     let version = Command::new("rg")
         .arg("--version")
         .output()
@@ -145,7 +145,7 @@ fn replay_agent_searches() -> Result<()> {
 
 fn replay(mut snapshot: Option<Snapshot>) -> Result<()> {
     let cases: BTreeMap<String, Vec<String>> =
-        serde_json::from_str(include_str!("fixtures/agent_history.json"))?;
+        serde_json::from_str(include_str!("fixtures/ripgrep_compatibility.json"))?;
     let mut failures = 0;
     let mut total_hits = 0;
     let mut total_empty = 0;
