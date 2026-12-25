@@ -8,13 +8,13 @@ Measure how often coderg returns the same results as ripgrep for real code searc
 
 ### Acceptance demo
 
-With ripgrep on PATH and a clean checkout, run the proposed opt-in integration test from the repository root.
+With ripgrep on PATH and a clean checkout, run the [opt-in integration test](../../tests/agent_history.rs) described in the [replay guide](../agent-history.md) from the repository root.
 
 ```sh
 cargo test --test agent_history -- --ignored --nocapture
 ```
 
-For example, a historical search was `rg -n 'CHECKPOINT|THRESHOLD' src`. Compare both tools on the same copy of src. Expect the same relative paths, line numbers, line contents and exit status, including status 1 and empty output if neither pattern occurs. Preserve repeated lines. A missing line with an unchanged total must still produce a difference.
+For example, a historical search was `rg -n 'CHECKPOINT|THRESHOLD' src/index/events.rs`. Compare both tools on the same copy of that file. Expect the same relative paths, line numbers, line contents and exit status, including status 1 and empty output if neither pattern occurs. Preserve repeated lines. A missing line with an unchanged total must still produce a difference.
 
 Print the ripgrep version, compared cases, matches, no-hit cases and differences. Identify every failing case and show a bounded sample of missing and extra records before failing. Missing tools, unexpected errors and an empty suite must fail explicitly. Report collection and exclusion counts alongside the replay results. Even a clean run establishes agreement only for the tested inputs, snapshot and options. Report any incompatibility without changing coderg to hide it.
 
