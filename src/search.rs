@@ -13,6 +13,7 @@ use regex::bytes::{Regex, RegexBuilder};
 use crate::{build::MemoryBudget, index, ngram, query};
 
 pub struct Options {
+    pub hidden: bool,
     pub ignore_case: bool,
     pub fixed_strings: bool,
     pub files_with_matches: bool,
@@ -22,17 +23,22 @@ pub struct Options {
 }
 
 struct Matcher<'a> {
+    scope: &'a Path,
     regex: Regex,
     finder: Option<Finder<'a>>,
 }
 
 impl<'a> Matcher<'a> {
-    fn new(regex: Regex, literal: Option<&'a [u8]>) -> Self {
+    fn new(regex: Regex, literal: Option<&'a [u8]>, scope: &'a Path) -> Self {
         // Finder selects a rare byte pair and SIMD backend where supported.
         let finder = literal
             .filter(|s| s.len() >= ngram::MIN_GRAM && !s.contains(&b'\n'))
             .map(Finder::new);
-        Self { regex, finder }
+        Self {
+            regex,
+            finder,
+            scope,
+        }
     }
 }
 
@@ -62,13 +68,14 @@ pub fn run(
         .build()
         .with_context(|| format!("invalid regular expression {pattern:?}"))?;
 
-    let mut disk_index = match index::load_for_search(path, requested_index_dir) {
-        Ok(index) => index,
-        Err(_) if !options.no_refresh => {
-            index::recover_for_search(path, requested_index_dir, budget)?
-        }
-        Err(error) => return Err(error),
-    };
+    let scope = index::resolve_root(path)?;
+    anyhow::ensure!(scope.is_dir(), "search path must be a directory");
+    let directory = requested_index_dir.map(|dir| index::resolve_index_dir(&scope, Some(dir)));
+    let requested_index_dir = directory.as_deref();
+    let mut disk_index =
+        index::open_for_scope(&scope, requested_index_dir, options.no_refresh, budget)?;
+    let root = disk_index.manifest.root.clone();
+    let prefix = scope.strip_prefix(&root)?;
     let (strategies, literal) = if options.fixed_strings && !options.ignore_case {
         (
             query::fixed_strategy(pattern.as_bytes()),
@@ -77,7 +84,7 @@ pub fn run(
     } else {
         query::search_plan(&regex_pattern, options.ignore_case)?
     };
-    let matcher = Matcher::new(regex, literal.as_deref());
+    let matcher = Matcher::new(regex, literal.as_deref(), prefix);
     let search = |index: &index::DiskIndex| {
         let ids = choose_candidates(index, &strategies)?;
         match_candidates(index, &ids, &matcher, options)
@@ -107,17 +114,17 @@ pub fn run(
         let speculative = None;
         if speculative.is_none() {
             let outcome = index::refresh(&mut disk_index, requested_index_dir, budget)?;
-            install_refresh(&mut disk_index, path, requested_index_dir, outcome)?;
+            install_refresh(&mut disk_index, &root, requested_index_dir, outcome)?;
         }
         #[cfg(target_os = "macos")]
         if let Some(replay) = replay {
             replay.remember(&disk_index);
         }
         if let Some(results) = speculative {
-            return print_results(&disk_index, results, options);
+            return print_results(&disk_index, results, options, prefix);
         }
     }
-    print_results(&disk_index, search(&disk_index)?, options)
+    print_results(&disk_index, search(&disk_index)?, options, prefix)
 }
 
 fn install_refresh(
@@ -240,6 +247,16 @@ fn match_candidates(
             || (matcher.regex.clone(), Vec::new()),
             |(regex, line), &id| -> Result<_> {
                 let path = disk_index.document_path(id)?;
+                let Ok(relative) = path.strip_prefix(matcher.scope) else {
+                    return Ok(None);
+                };
+                if !options.hidden
+                    && relative
+                        .components()
+                        .any(|part| part.as_os_str().as_encoded_bytes().starts_with(b"."))
+                {
+                    return Ok(None);
+                }
                 let full_path = root.join(path);
                 let read_error = || format!("cannot read {}", full_path.display());
                 let (output, matches) = if options.files_with_matches {
@@ -255,7 +272,7 @@ fn match_candidates(
                     (Vec::new(), usize::from(found))
                 } else {
                     let bytes = fs::read(&full_path).with_context(read_error)?;
-                    match_file(regex, matcher.finder.as_ref(), &bytes, path, options)
+                    match_file(regex, matcher.finder.as_ref(), &bytes, relative, options)
                 };
                 Ok((matches > 0).then_some(FileResult {
                     id,
@@ -272,10 +289,11 @@ fn print_results(
     disk_index: &index::DiskIndex,
     mut results: Vec<FileResult>,
     options: &Options,
+    prefix: &Path,
 ) -> Result<bool> {
     results.sort_by_key(|result| result.id);
     for result in &results {
-        let path = disk_index.document_path(result.id)?;
+        let path = disk_index.document_path(result.id)?.strip_prefix(prefix)?;
         if options.files_with_matches {
             println!("{}", path.display());
         } else if options.count {
@@ -534,6 +552,7 @@ mod tests {
 
     fn options() -> Options {
         Options {
+            hidden: false,
             ignore_case: false,
             fixed_strings: false,
             files_with_matches: false,
@@ -558,7 +577,11 @@ mod tests {
         fs::write(root.join("sub/miss"), "absent").unwrap();
         index::build(&root, None, budget).unwrap();
         let mut index = index::load_for_search(&root, None).unwrap();
-        let regex = Matcher::new(Regex::new("needle").unwrap(), Some(b"needle"));
+        let regex = Matcher::new(
+            Regex::new("needle").unwrap(),
+            Some(b"needle"),
+            Path::new(""),
+        );
         let options = options();
         let hits = match_candidates(&index, &index.all_document_ids(), &regex, &options).unwrap();
         assert_eq!(hits.len(), 6);
@@ -715,7 +738,7 @@ mod tests {
         ] {
             let regex = RegexBuilder::new(pattern).multi_line(true).build().unwrap();
             let (_, literal) = query::search_plan(pattern, false).unwrap();
-            let matcher = Matcher::new(regex.clone(), literal.as_deref());
+            let matcher = Matcher::new(regex.clone(), literal.as_deref(), Path::new(""));
             for bytes in [
                 b"".as_slice(),
                 b"\n",
@@ -758,7 +781,7 @@ mod tests {
         ] {
             let regex = RegexBuilder::new(pattern).multi_line(true).build().unwrap();
             let (_, literal) = query::search_plan(pattern, false).unwrap();
-            let matcher = Matcher::new(regex, literal.as_deref());
+            let matcher = Matcher::new(regex, literal.as_deref(), Path::new(""));
             if pattern == "needle" {
                 assert!(matcher.finder.is_some());
             }

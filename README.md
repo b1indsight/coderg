@@ -47,6 +47,10 @@ coderg search 'fn\s+main' /path/to/repository
 coderg search -F 'MAX_FILE_SIZE' /path/to/repository
 coderg search -i 'todo|fixme' /path/to/repository
 
+# Reuse the repository index and search only src
+coderg search 'TODO' /path/to/repository/src
+coderg search --hidden 'TODO' /path/to/repository/src
+
 # Familiar output modes
 coderg search -l 'unsafe\s*\{' /path/to/repository
 coderg search -c 'TODO' /path/to/repository
@@ -60,10 +64,22 @@ rebuild explicitly. JSON remains available for inspection through
 `coderg stats /path/to/repository --json`. See the
 [format and load benchmark](docs/manifest-format.md).
 
-The default index directory is `<root>/.coderg-index`. Normal `.gitignore`,
-`.ignore`, and global Git ignore rules are respected. Hidden source files are
-included, while `.git`, `.coderg-index`, ignored files, symlinks, and files
-whose first 8 KiB contain NUL bytes are excluded.
+Search uses the nearest `.coderg-index` with a manifest, starting at the
+requested directory and stopping at the Git worktree root or filesystem root.
+Without one, search builds an index in the requested directory unless you pass
+`--no-refresh`. An explicit `--index-dir` overrides discovery. Relative index
+paths resolve from the requested directory.
+
+Subdirectory searches return paths relative to that directory. Refresh still
+covers the full indexed tree. A parent index can only return files covered by
+its ignore rules. Run `coderg index path/to/subdir` for a separate index.
+
+Search now skips dotfiles and dot directories beneath the requested directory
+by default. Pass `--hidden` to restore the previous behavior without rebuilding.
+An explicitly selected hidden directory is itself searchable. The index retains
+hidden sources and respects `.gitignore`, `.ignore` and global Git ignore rules.
+It excludes `.git`, `.coderg-index`, ignored files, symlinks and files whose
+first 8 KiB contain NUL bytes.
 
 Index construction uses a **256 MiB working-buffer budget** by default, including
 automatic rebuilds and incremental updates. Set `--build-memory-mib 256` on

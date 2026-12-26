@@ -106,6 +106,7 @@ fn run() -> Result<()> {
         name: "current".into(),
         binary: PathBuf::from(env!("CARGO_BIN_EXE_coderg")).canonicalize()?,
         sha256: String::new(),
+        supports_hidden: false,
     }];
     let rg_version = process::text(Command::new("rg").arg("--version"))?;
     let git_version = process::text(Command::new("git").arg("--version"))?;
@@ -119,7 +120,10 @@ fn run() -> Result<()> {
     }
     for v in &mut variants {
         v.sha256 = process::hash_file(&v.binary)?;
-        process::checked(Command::new(&v.binary).arg("--help"), false)?;
+        // Earlier versions included hidden sources unconditionally.
+        v.supports_hidden = process::text(Command::new(&v.binary).args(["search", "--help"]))?
+            .split_whitespace()
+            .any(|word| word == "--hidden");
     }
     if config.rss_runs > 0 {
         process::rss(Command::new(&variants[0].binary).arg("--help"), false)

@@ -1,0 +1,96 @@
+# Ripgrep compatibility tests
+
+## Fixed regression test
+
+Run the [integration script](../tests/ripgrep_compatibility.sh) from the repository root.
+
+```sh
+./tests/ripgrep_compatibility.sh
+```
+
+The script runs `cargo test --locked --test ripgrep_compatibility -- --nocapture`.
+Ordinary `cargo test` also runs the fixed comparison. Once built, the test
+needs no Git executable, ripgrep installation, network or local agent history.
+
+The [compressed JSON baseline](../tests/fixtures/ripgrep_compatibility_baseline.json.gz)
+contains 27 UTF-8 source files from [cf2d8da](https://github.com/b1indsight/coderg/tree/cf2d8dad7f33396b976c4dc29d2d977bd83eba25/src)
+and 247 results from ripgrep 16.0.0 (669cb4c755). Each entry in `results`
+is keyed by scope and exact pattern. It records the exit status and all
+matching lines, including line endings. The 229 successful searches returned
+4,434 records in total. The remaining 18 returned status 1 and no output.
+
+The test checks every query in the [query list](../tests/fixtures/ripgrep_compatibility.json)
+against a distinct saved result and fails if any results are left over.
+Inspect the baseline with `gzip -dc tests/fixtures/ripgrep_compatibility_baseline.json.gz | jq .`.
+Neither test rewrites it. If intentionally updating the sample, capture the
+source files and ripgrep results together and review changes to both.
+
+## Live comparison
+
+To check the current checkout against the installed ripgrep, run
+
+```sh
+cargo test --locked --test ripgrep_compatibility -- --ignored --nocapture
+```
+
+Both modes use the same [comparison code](../tests/ripgrep_compatibility.rs). A failure
+shows the pattern and scope, exit codes and up to three missing and extra
+records, or the tool error. The script returns a nonzero status on failure.
+
+## Sample
+
+The [fixture](../tests/fixtures/ripgrep_compatibility.json) maps each source path to unique
+regexes. Spaces at the end of a pattern are significant. It comes from 30 local
+Codex sessions in coderg checkouts through 2026-12-22. The collector read literal
+command strings in tool inputs without evaluating JavaScript or shell commands.
+It looked for `rg` at the start of a command, after a newline or after a semicolon.
+For pipelines only the search before the pipe was considered. These are requests
+recorded in the inputs, not a count of successfully executed processes.
+
+| Classification | Occurrences |
+| --- | ---: |
+| Retained unique single-scope `rg -n` searches | 247 |
+| Repeated pattern and scope | 3 |
+| Source path no longer present | 5 |
+| Multiple source paths | 105 |
+| Simple source search without explicit `-n` | 9 |
+| File listings | 188 |
+| Other forms, including other flags, paths outside src and unparsed commands | 716 |
+| Total recognized starts | 1,273 |
+
+To refresh the sample, restrict inputs to this repository, decode only literal
+patterns with a single existing source path, review them against public source
+and deduplicate by path and exact pattern. Keep logs, local paths, command wrappers
+and private text out of the fixture. Replay requires no local history.
+
+## What agreement means
+
+Each test prepares a fresh directory per scope from its source files and
+keeps the index outside it. The 22 directory queries use the requested subtree.
+For 225 file queries ripgrep searches the file directly with `-H` to include
+its name, while coderg searches a directory containing just that file.
+The capture and live comparison use `rg --no-config --color=never --no-heading -nH`. The comparison
+sorts records and strips a leading `./`, retaining duplicate lines, filenames,
+line numbers, content and exit status. It excludes stderr and timing.
+
+With ripgrep 16.0.0, all 247 searches agreed using the default hidden-file
+policy of both tools. 229 returned matches and 18 returned none. The replay
+disables ripgrep configuration, color and headings. It does not cover arbitrary
+CLI options, file types or repository ignore rules.
+
+## Hidden files and subdirectories
+
+The [CLI tests](../tests/cli.rs) cover hidden paths and parent index reuse
+separately from the sample. To reproduce, start with a directory containing
+only `src/.example.rs` with the line `needle`.
+
+```sh
+coderg index .
+rg --no-config -n needle src                 # exit 1
+coderg search --no-refresh needle src        # exit 1
+rg --no-config --hidden -n needle src        # src/.example.rs:1:needle
+coderg search --no-refresh --hidden needle src # .example.rs:1:needle
+```
+
+Both tools find the same file with `--hidden`. coderg displays paths relative
+to the requested directory and reuses the index in the parent.
