@@ -44,6 +44,45 @@ leaves no filter for that example. Adding `|x?` must also leave no filter even
 with all rules enabled. In every case compare matches with direct byte regex
 matching, including a line containing only `x`.
 
+#### Ripgrep corner cases
+
+Index the following five files together. The strings show exact UTF-8 contents
+with escaped line endings. Separate files expose lost index candidates even
+when the other branch matches. File d ends without a newline and e is empty.
+
+```text
+a  "needle\nneedle\r\n\nasync\ndef\n"
+b  "x\nKiloEND\nkiloend\nA+B[1]\naaab1\n"
+c  "let x = rare_handler(a);\npre00post\n"
+d  "return legacy_hook(x);\npreGGpost\npreFFpost"
+e  ""
+```
+
+Run each query against the directory. Each location stands for the full
+matching line from that file. Expect exit 0 for matches and exit 1 for no
+matches.
+
+| Flags | Pattern | Expected locations | Risk |
+| --- | --- | --- | --- |
+| | `^(?:needle\|x)$` | a:1, b:1 | The one-byte branch has no gram |
+| | `^(?:needle)?$` | a:1, a:3 | A real blank line matches, empty files and trailing LF add no lines |
+| | `^needle$` | a:1 | CR remains part of the second line |
+| | `^needle\r?$` | a:1, a:2 | Optional CR accepts both line endings |
+| | `^async\s+def$` | None | Whitespace cannot bridge lines |
+| | [Two-handler pattern](../interior-alternation.md) | c:1, d:1 | Both interior branches must survive |
+| | `^pre[0-9A-F]{2}post$` | c:2, d:3 | 256 variants exceed the expansion budget, and the last line has no LF |
+| `-i` | `^kiloend$` | b:2, b:3 | Unicode folding includes the Kelvin sign |
+| | `^(?i:kilo)(?-i:END)$` | b:2 | Case folding ends before the suffix |
+| `-Fi` | `a+b[1]` | b:4 | Metacharacters stay literal under case folding |
+
+Keep these synthetic cases separate from the [historical replay](../ripgrep-compatibility.md#sample).
+Use the same cases for ordinary tests with fixed expectations and for live
+comparison with ripgrep. Reuse the [record comparison](../ripgrep-compatibility.md#what-agreement-means)
+to check status, paths, line numbers and output bytes, preserving CR and
+duplicate records. For the regex cases also check the selected rule subsets
+in the query demo against these inputs. Every expected hit must pass both
+the index and line filters. Only the default planner runs through the CLI.
+
 ### Cross-module interface and behavior
 
 The composition boundary stays inside `query`. The existing
