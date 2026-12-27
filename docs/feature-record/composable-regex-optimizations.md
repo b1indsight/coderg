@@ -5,19 +5,19 @@
 Let a maintainer run one regex planning rule, combine it with others, or omit it
 without editing the traversal or the search loop. The former
 [`collect_required_literals`](https://github.com/b1indsight/coderg/blob/51065e63f1750a21700671a69f3a7a50dc355405/src/query.rs#L72) hardwired the rules and
-their order, including which rules run inside an alternative. Preserve the
-default plan and all search results. The Rust `regex` engine still owns the
-matching automaton. This change covers coderg's analysis of the parsed regex
-(HIR) before matching. It adds no CLI options or index format changes.
+their order, including which rules run inside an alternative. Let the line
+filter use a complete set of alternatives when no single literal is required.
+Preserve the default index plan and all search results. The Rust `regex`
+engine still verifies candidate lines. No CLI options or index format changes
+are needed.
 
 ## Plan
 
 ### Acceptance demo
 
 In a query module test, run the same case-sensitive pattern with different
-rule lists. The
-calls below return index requirements and a required byte string for skipping
-lines.
+rule lists. Each plan contains index requirements and an optional group of
+byte strings. Every matching line must contain at least one member of the group.
 
 ```rust
 use Rule::{Prefix, Suffix};
@@ -26,23 +26,47 @@ let plan = |rules: &[Rule]| plan_with("needle.*end", false, rules).unwrap();
 assert_eq!(plan(&[]), (vec![], None));
 let prefix = plan(&[Prefix]);
 let suffix = plan(&[Suffix]);
-assert_eq!(prefix, (fixed_strategy(b"needle"), Some(b"needle".to_vec())));
-assert_eq!(suffix, (fixed_strategy(b"end"), Some(b"end".to_vec())));
+assert_eq!(prefix, (fixed_strategy(b"needle"), Some(vec![b"needle".to_vec()])));
+assert_eq!(suffix, (fixed_strategy(b"end"), Some(vec![b"end".to_vec()])));
 let both = plan(&[Prefix, Suffix]);
 assert_eq!(both.0, [prefix.0, suffix.0].concat());
-assert_eq!(both.1.as_deref(), Some(b"needle".as_slice()));
+assert_eq!(both.1, prefix.1);
 ```
 
 With any of these lists, only `needle-end` matches among `needle-end`,
 `needle`, `end`, and `end-needle`. An empty list still parses the pattern and
 reports invalid syntax. It leaves every file and line eligible for verification.
 
+#### Multi-literal line filtering
+
+In a directory containing only `events.log`, run the following example.
+The last line has no trailing LF.
+
+```sh
+printf 'quiet\nFatal\nErrorCode\nWarning\nError' > events.log
+coderg search '^(?:Error|Warning|Fatal)$' .
+# events.log:2:Fatal
+# events.log:4:Warning
+# events.log:5:Error
+```
+
+Today the index admits the file and the search loop checks every line. The
+new plan must supply all three literals to one line filter. Check that the
+first probe skips `quiet\n` and stops at `Fatal` even though `Error` appears
+first in the pattern. The original regex rejects `ErrorCode`. Expect count 3
+with `-c`, only line 2 with `-m 1`, and just the filename with `-l`. Compare
+these results with filtering disabled and with ripgrep.
+
 Use the [two-handler example](../interior-alternation.md) to check composition
-across branches. With the default rules both handlers survive in one OR group
-and neither becomes a line filter. Omitting the interior alternation rule
-leaves no filter for that example. Adding `|x?` must also leave no filter even
-with all rules enabled. In every case compare matches with direct byte regex
-matching, including a line containing only `x`.
+across branches. Both handlers must survive together in the index and line
+filters. Omitting the interior alternation rule leaves no filter for that
+example. Adding `|x?` must also leave no filter even with all rules enabled.
+Compare with direct byte regex matching, including a line containing only `x`.
+
+Exercise a single matching alternative split across a reader buffer boundary,
+overlapping literals, case variants, CRLF, non-UTF-8 bytes and dense hits.
+Check the selected group and line skips as well as output. A filter that
+is always disabled would otherwise pass output comparisons.
 
 #### Ripgrep corner cases
 
@@ -85,14 +109,17 @@ the index and line filters. Only the default planner runs through the CLI.
 
 ### Cross-module interface and behavior
 
-The composition boundary stays inside `query`. The existing
-[`search_plan`](../../src/query.rs#L24) selects the [default ordered list](../../src/query/literals.rs)
-and retains its signature. The internal interface is
+Rule composition stays inside `query`. [`search_plan`](../../src/query.rs#L24)
+selects the [default ordered list](../../src/query/literals.rs). Its second
+result changes from one byte string to one complete literal group.
 
 ```rust
 enum Rule { Prefix, Suffix, ConcatWindows, RequiredParts, InteriorAlternation }
+type LiteralGroup = Vec<Vec<u8>>;
+fn search_plan(pattern: &str, ignore_case: bool)
+    -> Result<(Vec<GramGroup>, Option<LiteralGroup>)>;
 fn plan_with(pattern: &str, ignore_case: bool, rules: &[Rule])
-    -> Result<(Vec<GramGroup>, Option<Vec<u8>>)>;
+    -> Result<(Vec<GramGroup>, Option<LiteralGroup>)>;
 ```
 
 - Replace the fixed recursive sequence with independently selectable rules
@@ -110,21 +137,38 @@ fn plan_with(pattern: &str, ignore_case: bool, rules: &[Rule])
   invalidates the whole proposed union. Optional children supply no independent
   requirements. Disabling rules may increase verification work but must never
   exclude a match.
-- Derive gram groups and the longest singleton line literal independently from
-  the accepted groups. Keep gram selection in `ngram` and preserve AND across
-  groups, OR across branches and AND within each branch. Keep lookup budgets,
-  line filter eligibility, fixed-string dispatch and final verification in
-  [`search`](../../src/search.rs#L60). No caller migration or index rebuild
-  is needed.
+- Derive gram groups and the line filter independently from the same accepted
+  groups. Keep gram selection in `ngram` and preserve AND across groups, OR
+  across branches and AND within each branch. Choose the eligible group with
+  the fewest alternatives, then the longest minimum byte length, then the first
+  discovered. This preserves the longest singleton preference. Every member
+  must be at least three bytes and LF-free. Reject an ineligible group as a
+  whole. Return `None` when none qualify. Keep the existing variant budget.
+- [`search`](../../src/search.rs#L79) builds one shared byte matcher per query.
+  Keep `memchr::memmem::Finder` for singletons and case-sensitive fixed strings.
+  For multiple alternatives use the already locked [`aho-corasick`](../../Cargo.lock#L12)
+  crate as a direct dependency. If construction fails, continue with full
+  regex verification. Neither case folding nor HIR analysis is repeated here.
+- Both full-file and streaming searches skip only complete lines preceding
+  the earliest candidate line. A literal cannot span LF, so the first completed
+  match identifies that line even when alternatives overlap. Preserve partial
+  lines across buffers and verify the whole candidate line with the original
+  regex. Keep line numbering, per-file limits, first-hit exit and the existing
+  per-file fallback after four consecutive skips below 64 bytes.
 
 Check the default against the existing query and search cases for class
 fallback, Unicode folding, byte mode, optional paths and budget exhaustion.
 Extend the [planning overview](../implemented-optimizations.md#5-正则字面量忽略大小写与查询预算)
 with rule ownership and the [alternation walkthrough](../interior-alternation.md)
-with the composition example and its regression test.
+with the composition example and its regression test. Compare sparse and dense
+OR queries against the singleton-only baseline on the same index, including
+matcher construction time. Keep singleton and unfilterable queries as controls.
 
 ### Rejected alternatives and reasons
 
+- A single branch can miss valid matches on every other branch. A separate
+  substring scan per alternative repeats work as the group grows. One shared
+  automaton costs setup time but searches all alternatives in one pass.
 - Extracting functions while keeping a fixed call sequence still forces a
   maintainer to edit the traversal to isolate a rule.
 - Running a separate full-tree pass per rule changes when the fallback sees
