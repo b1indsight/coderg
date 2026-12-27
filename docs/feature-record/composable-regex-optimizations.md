@@ -3,8 +3,8 @@
 **Goal**
 
 Let a maintainer run one regex planning rule, combine it with others, or omit it
-without editing the traversal or the search loop. Today
-[`collect_required_literals`](../../src/query.rs#L72) hardwires the rules and
+without editing the traversal or the search loop. The former
+[`collect_required_literals`](https://github.com/b1indsight/coderg/blob/51065e63f1750a21700671a69f3a7a50dc355405/src/query.rs#L72) hardwired the rules and
 their order, including which rules run inside an alternative. Preserve the
 default plan and all search results. The Rust `regex` engine still owns the
 matching automaton. This change covers coderg's analysis of the parsed regex
@@ -15,7 +15,7 @@ matching automaton. This change covers coderg's analysis of the parsed regex
 ### Acceptance demo
 
 In a query module test, run the same case-sensitive pattern with different
-rule lists. Today only the default combination is available. The proposed
+rule lists. The
 calls below return index requirements and a required byte string for skipping
 lines.
 
@@ -86,8 +86,8 @@ the index and line filters. Only the default planner runs through the CLI.
 ### Cross-module interface and behavior
 
 The composition boundary stays inside `query`. The existing
-[`search_plan`](../../src/query.rs#L29) selects the default ordered list and
-retains its signature. The proposed internal interface is
+[`search_plan`](../../src/query.rs#L24) selects the [default ordered list](../../src/query/literals.rs)
+and retains its signature. The internal interface is
 
 ```rust
 enum Rule { Prefix, Suffix, ConcatWindows, RequiredParts, InteriorAlternation }

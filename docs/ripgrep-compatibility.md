@@ -37,6 +37,24 @@ Both modes use the same [comparison code](../tests/ripgrep_compatibility.rs). A 
 shows the pattern and scope, exit codes and up to three missing and extra
 records, or the tool error. The script returns a nonzero status on failure.
 
+## Regex corner cases
+
+The [synthetic cases](../tests/fixtures/regex_cases.rs) run separately from the
+historical sample. The fixed test checks output bytes and exit status without
+installing ripgrep. The live test runs the same flags and patterns against
+both programs. Run both with
+
+```sh
+cargo test --locked --test ripgrep_compatibility regex_corner_cases -- --include-ignored
+```
+
+The cases cover short and optional branches, interior alternatives in separate
+files, CRLF, blank lines, an empty file, a missing final LF, line boundaries,
+bounded expansion, Unicode folding, scoped case flags and fixed strings.
+The [query test](../src/query.rs) `rule_subsets_preserve_ripgrep_hits` checks
+the same expected records for every subset of the default rules in their
+original order. The CLI always uses the default combination.
+
 ## Sample
 
 The [fixture](../tests/fixtures/ripgrep_compatibility.json) maps each source path to unique

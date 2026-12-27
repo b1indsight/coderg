@@ -12,6 +12,18 @@
 将各组取并集。只要任一分支没有可用组，或者合计超过 128 个变体，
 就放弃这次过滤。候选仍由原有的逐行正则匹配器验证，无需重建索引。
 
+## 组合规则时如何验证分支覆盖
+
+把 `let x = rare_handler(a);` 和 `return legacy_hook(x);` 放在不同文件里，
+用上面的表达式查询整个目录。默认规则会产生一个含两条分支的索引条件。
+两条分支各自的字面量都不能用来跳过整行。去掉 `InteriorAlternation` 后，
+这个表达式不再产生过滤条件，两份文件仍须命中。
+
+在表达式末尾添加 `|x?`，即使启用全部规则也应放弃过滤，因为只有 `x` 的行
+同样能匹配。见 [分支覆盖测试](../src/query.rs) 中的
+`filters_interior_literals_only_with_complete_alternation_coverage` 和
+[ripgrep 边界用例](ripgrep-compatibility.md#regex-corner-cases)。
+
 ## macOS 文件变化检测
 
 上次快照不超过 512 个文件时，全量扫描仍使用串行遍历。初次建索引和较大快照

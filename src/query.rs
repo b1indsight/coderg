@@ -1,19 +1,14 @@
 use anyhow::{Context, Result};
-use regex_syntax::{
-    ParserBuilder,
-    hir::{
-        Hir, HirKind,
-        literal::{ExtractKind, Extractor},
-    },
-};
+use regex_syntax::ParserBuilder;
+
+mod literals;
+use literals::{DEFAULT_RULES, Rule, required_literal_groups};
 
 use crate::ngram;
 
 // Tuned on vLLM; see benches/results/vllm-case-budget-2026-09-07.md.
 pub const MAX_LITERAL_VARIANTS: usize = 128;
 pub const MAX_INDEX_LOOKUPS: usize = 128;
-// Bound a single class independently of combinations across small classes.
-const MAX_INITIAL_CLASS_VARIANTS: usize = 16;
 
 /// Union of literal branches, each requiring the intersection of its grams.
 pub type GramGroup = Vec<Vec<ngram::GramHash>>;
@@ -27,6 +22,15 @@ pub fn literal_strategies(pattern: &str, ignore_case: bool) -> Result<Vec<GramGr
 /// branch. An empty plan means there is no safe index filter.
 /// The optional literal must occur in every matching line.
 pub fn search_plan(pattern: &str, ignore_case: bool) -> Result<(Vec<GramGroup>, Option<Vec<u8>>)> {
+    plan_with(pattern, ignore_case, DEFAULT_RULES)
+}
+
+/// An empty rule list disables both filters but still validates the pattern.
+fn plan_with(
+    pattern: &str,
+    ignore_case: bool,
+    rules: &[Rule],
+) -> Result<(Vec<GramGroup>, Option<Vec<u8>>)> {
     let hir = ParserBuilder::new()
         .case_insensitive(ignore_case)
         .multi_line(true)
@@ -36,7 +40,7 @@ pub fn search_plan(pattern: &str, ignore_case: bool) -> Result<(Vec<GramGroup>, 
         .with_context(|| format!("invalid regular expression {pattern:?}"))?;
     let mut strategies = Vec::new();
     let mut required = None;
-    for mut literals in required_literal_groups(&hir) {
+    for mut literals in required_literal_groups(&hir, rules) {
         let covers: Vec<_> = literals
             .iter()
             .map(|literal| ngram::covering_hashes(literal, MAX_INDEX_LOOKUPS))
@@ -52,132 +56,6 @@ pub fn search_plan(pattern: &str, ignore_case: bool) -> Result<(Vec<GramGroup>, 
         }
     }
     Ok((strategies, required))
-}
-
-type LiteralGroup = Vec<Vec<u8>>;
-
-fn required_literal_groups(hir: &Hir) -> Vec<LiteralGroup> {
-    let mut groups = Vec::new();
-    // Small quote and case-folding classes can join their surrounding text;
-    // the 53-character decorator name class stops at @torch. | @pytest.
-    collect_required_literals(hir, MAX_INITIAL_CLASS_VARIANTS, &mut groups);
-    if groups.is_empty() {
-        // Retry with larger classes only when small classes cannot
-        // provide a complete usable filter. Never truncate optional branches.
-        collect_required_literals(hir, MAX_LITERAL_VARIANTS, &mut groups);
-    }
-    groups
-}
-
-fn collect_required_literals(hir: &Hir, class_limit: usize, groups: &mut Vec<LiteralGroup>) {
-    if groups.len() >= MAX_INDEX_LOOKUPS {
-        return;
-    }
-    extract_literals(hir, class_limit, groups);
-    match hir.kind() {
-        HirKind::Concat(parts) => {
-            // Case folding turns an identifier into a concatenation of small
-            // Unicode classes. Short windows avoid expanding the whole word.
-            for window in parts.windows(3) {
-                if groups.len() >= MAX_INDEX_LOOKUPS {
-                    return;
-                }
-                extract_literals(&Hir::concat(window.to_vec()), class_limit, groups);
-            }
-            for part in parts {
-                collect_required_literals(part, class_limit, groups);
-            }
-        }
-        HirKind::Capture(capture) => collect_required_literals(&capture.sub, class_limit, groups),
-        HirKind::Repetition(repetition) if repetition.min > 0 => {
-            collect_required_literals(&repetition.sub, class_limit, groups);
-        }
-        // Prefix/suffix extraction can miss literals inside alternatives.
-        // Each branch must contribute a complete group to the same OR.
-        HirKind::Alternation(branches)
-            if groups.is_empty() && branches.len() <= MAX_LITERAL_VARIANTS =>
-        {
-            let mut union = Vec::new();
-            for branch in branches {
-                let mut required = Vec::new();
-                collect_required_literals(branch, class_limit, &mut required);
-                // Prefer fewer alternatives to conserve the lookup budget,
-                // then longer literals for more selective index keys.
-                let Some(group) = required.into_iter().min_by_key(|group| {
-                    (
-                        group.len(),
-                        std::cmp::Reverse(group.iter().map(Vec::len).min()),
-                    )
-                }) else {
-                    return;
-                };
-                if union.len() + group.len() > MAX_LITERAL_VARIANTS {
-                    return;
-                }
-                union.extend(group);
-            }
-            push_literal_group(union, groups);
-        }
-        _ => {}
-    }
-}
-
-fn extract_literals(hir: &Hir, class_limit: usize, groups: &mut Vec<LiteralGroup>) {
-    for kind in [ExtractKind::Prefix, ExtractKind::Suffix] {
-        if groups.len() >= MAX_INDEX_LOOKUPS {
-            return;
-        }
-        let mut extractor = Extractor::new();
-        extractor
-            .kind(kind)
-            .limit_class(class_limit)
-            .limit_total(MAX_LITERAL_VARIANTS);
-        let sequence = extractor.extract(hir);
-        let Some(literals) = sequence.literals() else {
-            continue;
-        };
-        if literals.is_empty()
-            || literals
-                .iter()
-                .any(|literal| literal.as_bytes().len() < ngram::MIN_GRAM)
-        {
-            continue;
-        }
-        // The extractor can shorten literals while preserving every variant.
-        // Never truncate the alternative list ourselves: that would miss files.
-        let group = literals
-            .iter()
-            .map(|literal| literal.as_bytes().to_vec())
-            .collect();
-        push_literal_group(group, groups);
-    }
-}
-
-fn push_literal_group(mut group: LiteralGroup, groups: &mut Vec<LiteralGroup>) {
-    group.sort_unstable();
-    group.dedup();
-    if groups
-        .iter()
-        .any(|existing| literal_group_implies(existing, &group))
-    {
-        return;
-    }
-    groups.retain(|existing| !literal_group_implies(&group, existing));
-    groups.push(group);
-}
-
-fn literal_group_implies(stronger: &LiteralGroup, weaker: &LiteralGroup) -> bool {
-    // A group is an OR of whole literals. EVERY stronger alternative must
-    // contain a weaker alternative before that entire weaker group is redundant.
-    // This removes torch | pytest once @torch. | @pytest. is available without
-    // dropping an unrelated branch. All literals here contain at least 3 bytes.
-    stronger.iter().all(|literal| {
-        weaker.iter().any(|part| {
-            literal
-                .windows(part.len())
-                .any(|window| window == part.as_slice())
-        })
-    })
 }
 
 fn push_strategy(covers: GramGroup, strategies: &mut Vec<GramGroup>) {
@@ -209,9 +87,23 @@ pub fn fixed_strategy(literal: &[u8]) -> Vec<GramGroup> {
 }
 
 #[cfg(test)]
+#[path = "../tests/fixtures/regex_cases.rs"]
+mod regex_cases;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use regex::bytes::RegexBuilder;
+    use literals::LiteralGroup;
+    use regex::bytes::{Regex, RegexBuilder};
+
+    fn index_allows(strategies: &[GramGroup], document: &[u8]) -> bool {
+        let hashes = ngram::hashes_for_document(document);
+        strategies.iter().all(|alternatives| {
+            alternatives
+                .iter()
+                .any(|branch| branch.iter().all(|hash| hashes.contains(hash)))
+        })
+    }
 
     fn assert_filter_preserves_matches(pattern: &str, ignore_case: bool, documents: &[Vec<u8>]) {
         let regex = RegexBuilder::new(pattern)
@@ -227,18 +119,99 @@ mod tests {
                 continue;
             }
             matching += 1;
-            let hashes = ngram::hashes_for_document(document);
-            for alternatives in &strategies {
-                assert!(
-                    alternatives
-                        .iter()
-                        .any(|branch| branch.iter().all(|hash| hashes.contains(hash))),
-                    "filter lost {:?} for {pattern:?}",
-                    String::from_utf8_lossy(document)
-                );
-            }
+            assert!(
+                index_allows(&strategies, document),
+                "filter lost {:?} for {pattern:?}",
+                String::from_utf8_lossy(document)
+            );
         }
         assert!(matching > 0, "test corpus must exercise a match");
+    }
+
+    /// Apply both necessary conditions before verifying each physical line.
+    fn filtered_hits(
+        regex: &Regex,
+        groups: &[GramGroup],
+        literal: Option<&[u8]>,
+        files: &[(&str, &str)],
+    ) -> Vec<String> {
+        let mut hits = Vec::new();
+        for (file, text) in files {
+            if !index_allows(groups, text.as_bytes()) {
+                continue;
+            }
+            for (i, line) in text.split_terminator('\n').enumerate() {
+                if literal.is_none_or(|s| memchr::memmem::find(line.as_bytes(), s).is_some())
+                    && regex.is_match(line.as_bytes())
+                {
+                    hits.push(format!("{file}:{}:{line}\n", i + 1));
+                }
+            }
+        }
+        hits
+    }
+
+    #[test]
+    fn prefix_and_suffix_compose_without_enabling_other_rules() {
+        use Rule::{Prefix, Suffix};
+        let pattern = "needle.*end";
+        let plan = |rules: &[Rule]| plan_with(pattern, false, rules).unwrap();
+        assert_eq!(plan(&[]), (vec![], None));
+        assert!(plan_with("(", false, &[]).is_err());
+        let prefix = plan(&[Prefix]);
+        let suffix = plan(&[Suffix]);
+        assert_eq!(
+            prefix,
+            (fixed_strategy(b"needle"), Some(b"needle".to_vec()))
+        );
+        assert_eq!(suffix, (fixed_strategy(b"end"), Some(b"end".to_vec())));
+        let both = plan(&[Prefix, Suffix]);
+        assert_eq!(both.0, [prefix.0.clone(), suffix.0.clone()].concat());
+        assert_eq!(both.1.as_deref(), Some(b"needle".as_slice()));
+        let regex = Regex::new(pattern).unwrap();
+        let files = [("demo", "needle-end\nneedle\nend\nend-needle\n")];
+        for (groups, literal) in [plan(&[]), prefix, suffix, both] {
+            assert_eq!(
+                filtered_hits(&regex, &groups, literal.as_deref(), &files),
+                ["demo:1:needle-end\n"]
+            );
+        }
+    }
+
+    #[test]
+    fn rule_subsets_preserve_ripgrep_hits() {
+        for case in regex_cases::CASES {
+            let pattern = if case.flags.contains(&"-F") {
+                regex::escape(case.pattern)
+            } else {
+                case.pattern.to_owned()
+            };
+            let ignore_case = case.flags.contains(&"-i");
+            let regex = RegexBuilder::new(&pattern)
+                .case_insensitive(ignore_case)
+                .multi_line(true)
+                .build()
+                .unwrap();
+            for mask in 0..1 << DEFAULT_RULES.len() {
+                let rules: Vec<_> = DEFAULT_RULES
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &rule)| (mask & (1 << i) != 0).then_some(rule))
+                    .collect();
+                let (groups, literal) = plan_with(&pattern, ignore_case, &rules).unwrap();
+                if !rules
+                    .iter()
+                    .any(|r| matches!(r, Rule::Prefix | Rule::Suffix))
+                {
+                    assert!(
+                        groups.is_empty() && literal.is_none(),
+                        "{pattern:?} {rules:?}"
+                    );
+                }
+                let hits = filtered_hits(&regex, &groups, literal.as_deref(), regex_cases::FILES);
+                assert_eq!(hits, case.expected, "{pattern:?} {rules:?}");
+            }
+        }
     }
 
     #[test]
@@ -249,18 +222,25 @@ mod tests {
 
     #[test]
     fn filters_interior_literals_only_with_complete_alternation_coverage() {
-        let pattern = r"\w+\s*=\s*rare_handler\(.*|\s*return\s+legacy_hook\(.+";
+        let pattern = regex_cases::HANDLERS;
         let documents = [
             b"let x = rare_handler(arg);".to_vec(),
             b"return legacy_hook(x);".to_vec(),
         ];
-        assert_eq!(literal_strategies(pattern, false).unwrap()[0].len(), 2);
-        assert_filter_preserves_matches(pattern, false, &documents);
-        assert!(
-            literal_strategies(&format!("{pattern}|x?"), false)
-                .unwrap()
-                .is_empty()
+        let (groups, literal) = search_plan(pattern, false).unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].len(), 2);
+        assert_eq!(literal, None);
+        let mut without_union = DEFAULT_RULES.to_vec();
+        without_union.retain(|r| !matches!(r, Rule::InteriorAlternation));
+        assert_eq!(
+            plan_with(pattern, false, &without_union).unwrap(),
+            (vec![], None)
         );
+        assert_filter_preserves_matches(pattern, false, &documents);
+        let optional = format!("{pattern}|x?");
+        assert_eq!(search_plan(&optional, false).unwrap(), (vec![], None));
+        assert_filter_preserves_matches(&optional, false, &[b"x".to_vec()]);
     }
 
     #[test]
@@ -287,7 +267,7 @@ mod tests {
             .build()
             .parse(pattern)
             .unwrap();
-        required_literal_groups(&hir)
+        required_literal_groups(&hir, DEFAULT_RULES)
     }
 
     #[test]
