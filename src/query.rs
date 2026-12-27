@@ -179,6 +179,23 @@ mod tests {
     }
 
     #[test]
+    fn rule_order_breaks_ties_between_equal_length_literals() {
+        use Rule::{Prefix, Suffix};
+        // With equally long anchors, the first one discovered becomes the line filter.
+        for (rules, first, second) in [
+            ([Prefix, Suffix], b"left", b"tail"),
+            ([Suffix, Prefix], b"tail", b"left"),
+        ] {
+            let (groups, literal) = plan_with("left.*tail", false, &rules).unwrap();
+            assert_eq!(
+                groups,
+                [fixed_strategy(first), fixed_strategy(second)].concat()
+            );
+            assert_eq!(literal.as_deref(), Some(first.as_slice()));
+        }
+    }
+
+    #[test]
     fn rule_subsets_preserve_ripgrep_hits() {
         for case in regex_cases::CASES {
             let pattern = if case.flags.contains(&"-F") {

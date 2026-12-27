@@ -23,6 +23,16 @@ pub(super) enum Rule {
     InteriorAlternation,
 }
 
+impl Rule {
+    fn extract_kind(self) -> Option<ExtractKind> {
+        match self {
+            Self::Prefix => Some(ExtractKind::Prefix),
+            Self::Suffix => Some(ExtractKind::Suffix),
+            Self::ConcatWindows | Self::RequiredParts | Self::InteriorAlternation => None,
+        }
+    }
+}
+
 pub(super) const DEFAULT_RULES: &[Rule] = &[
     Rule::Prefix,
     Rule::Suffix,
@@ -34,6 +44,10 @@ pub(super) const DEFAULT_RULES: &[Rule] = &[
 /// Run the same ordered rules at each required node. Retry with wider
 /// character classes only if the entire first pass found no usable group.
 pub(super) fn required_literal_groups(hir: &Hir, rules: &[Rule]) -> Vec<LiteralGroup> {
+    // Traversal alone cannot produce a group, even with wider class limits.
+    if !rules.iter().any(|rule| rule.extract_kind().is_some()) {
+        return Vec::new();
+    }
     let mut groups = Vec::new();
     for class_limit in [MAX_INITIAL_CLASS_VARIANTS, MAX_LITERAL_VARIANTS] {
         Planner { rules, class_limit }.collect(hir, &mut groups);
@@ -126,10 +140,8 @@ impl Planner<'_> {
     }
 
     fn extract(&self, rule: Rule, hir: &Hir, groups: &mut Vec<LiteralGroup>) {
-        let kind = match rule {
-            Rule::Prefix => ExtractKind::Prefix,
-            Rule::Suffix => ExtractKind::Suffix,
-            _ => return,
+        let Some(kind) = rule.extract_kind() else {
+            return;
         };
         if groups.len() >= MAX_INDEX_LOOKUPS {
             return;
