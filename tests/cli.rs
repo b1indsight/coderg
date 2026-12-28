@@ -385,3 +385,91 @@ fn large_search_tracks_changes_and_recovers_from_an_invalid_event_cursor() {
     assert_eq!(recovered.stdout, b"fourth:1\n");
     assert_ne!(fs::read(&checkpoint).unwrap(), b"broken");
 }
+
+#[test]
+fn bom_decoding_and_raw_output_survive_indexing_and_refresh() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("source");
+    fs::write(&file, b"\xef\xbb\xbfneedle\xff\r\n").unwrap();
+    let first = coderg(root.path(), &["search", "^needle"]);
+    assert_eq!(first.stdout, b"source:1:needle\xff\r\n");
+
+    for little_endian in [true, false] {
+        // Cross both the decoder buffer and a postings chunk with a literal.
+        let text = format!("\u{feff}{}needle🎯\nneedle again", "a".repeat(32766));
+        let mut bytes: Vec<u8> = text
+            .encode_utf16()
+            .flat_map(|unit| {
+                if little_endian {
+                    unit.to_le_bytes()
+                } else {
+                    unit.to_be_bytes()
+                }
+            })
+            .collect();
+        if !little_endian {
+            bytes.extend_from_slice(&[0]); // incomplete trailing code unit
+        }
+        fs::write(&file, bytes).unwrap();
+        let hit = coderg(root.path(), &["search", "-Fl", "needle🎯"]);
+        assert_eq!(hit.stdout, b"source\n");
+        let count = coderg(root.path(), &["search", "--no-refresh", "-c", "needle"]);
+        assert_eq!(count.stdout, b"source:2\n");
+        let lines = coderg(root.path(), &["search", "--no-refresh", "^needle"]);
+        let suffix = if little_endian { "" } else { "\u{fffd}" };
+        assert_eq!(
+            lines.stdout,
+            format!("source:2:needle again{suffix}\n").as_bytes()
+        );
+    }
+}
+
+#[test]
+fn recursive_binary_detection_depends_on_output_mode_and_limit() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("early"), b"hi\0hidden\n").unwrap();
+    fs::write(root.path().join("prior"), b"hi\nxx\0hidden\n").unwrap();
+    // The first complete line is in the same read as the NUL.
+    fs::write(root.path().join("same"), b"hidden\n\0").unwrap();
+    let lines = coderg(root.path(), &["search", "hi"]);
+    assert_eq!(lines.stdout, b"prior:1:hi\nprior: WARNING: stopped searching binary file after match (found \"\\0\" byte around offset 5)\n");
+    assert_eq!(
+        coderg(root.path(), &["search", "-l", "hi"]).stdout,
+        b"prior\n"
+    );
+    let count = coderg(root.path(), &["search", "-c", "hi"]);
+    assert_eq!(count.status.code(), Some(1));
+    assert!(count.stdout.is_empty());
+    assert_eq!(
+        coderg(root.path(), &["search", "-c", "-m1", "hi"]).stdout,
+        b"prior:1\n"
+    );
+    assert_eq!(
+        coderg(root.path(), &["search", "-m1", "hi"]).stdout,
+        b"prior:1:hi\n"
+    );
+    assert_eq!(
+        coderg(root.path(), &["search", "hidden"]).status.code(),
+        Some(1)
+    );
+}
+
+#[test]
+fn nul_after_initial_buffer_preserves_prior_lines_and_stops_later_matches() {
+    let root = tempfile::tempdir().unwrap();
+    // The hit ends at the search buffer boundary, after the start of
+    // the next overlapping index chunk. A NUL follows in that same chunk.
+    let mut data = vec![b'x'; 65536 - 8];
+    data.extend_from_slice(b"\nneedle\n");
+    data.resize(70_000, b'x');
+    data.extend_from_slice(b"\0needle\ntrailing\n");
+    fs::write(root.path().join("late"), data).unwrap();
+    let result = coderg(root.path(), &["search", "-F", "needle"]);
+    assert_eq!(result.stdout, b"late:2:needle\nlate: WARNING: stopped searching binary file after match (found \"\\0\" byte around offset 70000)\n");
+    assert_eq!(
+        coderg(root.path(), &["search", "-l", "trailing"])
+            .status
+            .code(),
+        Some(1)
+    );
+}

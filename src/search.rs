@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeSet,
     fs,
-    io::{self, BufRead, BufReader},
+    io::{self, Read, Write},
     path::Path,
 };
 
@@ -57,7 +57,7 @@ impl<'a> Matcher<'a> {
 
 struct FileResult {
     id: u32,
-    output: Vec<String>,
+    output: Vec<u8>,
     matches: usize,
 }
 
@@ -255,7 +255,7 @@ fn match_candidates(
         .par_iter()
         .map_init(
             || (matcher.regex.clone(), Vec::new()),
-            |(regex, line), &id| -> Result<_> {
+            |(regex, buffer), &id| -> Result<_> {
                 let path = disk_index.document_path(id)?;
                 let Ok(relative) = path.strip_prefix(matcher.scope) else {
                     return Ok(None);
@@ -269,21 +269,16 @@ fn match_candidates(
                 }
                 let full_path = root.join(path);
                 let read_error = || format!("cannot read {}", full_path.display());
-                let (output, matches) = if options.files_with_matches {
-                    let file = fs::File::open(&full_path).with_context(read_error)?;
-                    let found = options.max_count != Some(0)
-                        && has_matching_line(
-                            regex,
-                            matcher.finder.as_ref(),
-                            BufReader::new(file),
-                            line,
-                        )
-                        .with_context(read_error)?;
-                    (Vec::new(), usize::from(found))
-                } else {
-                    let bytes = fs::read(&full_path).with_context(read_error)?;
-                    match_file(regex, matcher.finder.as_ref(), &bytes, relative, options)
-                };
+                let file = fs::File::open(&full_path).with_context(read_error)?;
+                let (output, matches) = match_reader(
+                    regex,
+                    matcher.finder.as_ref(),
+                    file,
+                    relative,
+                    options,
+                    buffer,
+                )
+                .with_context(read_error)?;
                 Ok((matches > 0).then_some(FileResult {
                     id,
                     output,
@@ -302,16 +297,15 @@ fn print_results(
     prefix: &Path,
 ) -> Result<bool> {
     results.sort_by_key(|result| result.id);
+    let mut stdout = io::stdout().lock();
     for result in &results {
         let path = disk_index.document_path(result.id)?.strip_prefix(prefix)?;
         if options.files_with_matches {
-            println!("{}", path.display());
+            writeln!(stdout, "{}", path.display())?;
         } else if options.count {
-            println!("{}:{}", path.display(), result.matches);
+            writeln!(stdout, "{}:{}", path.display(), result.matches)?;
         } else {
-            for line in &result.output {
-                println!("{line}");
-            }
+            stdout.write_all(&result.output)?;
         }
     }
     Ok(!results.is_empty())
@@ -485,86 +479,97 @@ fn probe(finder: &mut Option<&LineFinder<'_>>, bytes: &[u8], dense: &mut usize) 
     skipped
 }
 
-// A buffer boundary is not a line boundary: anchors need the entire line.
-// Strip only LF, preserving CR and non-UTF-8 bytes just like match_file.
-fn has_matching_line(
+fn match_reader(
     regex: &Regex,
     mut finder: Option<&LineFinder<'_>>,
-    mut reader: impl BufRead,
-    line: &mut Vec<u8>,
-) -> io::Result<bool> {
-    let mut dense = 0;
-    loop {
-        if finder.is_some() {
-            let buf = match reader.fill_buf() {
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                result => result?,
-            };
-            if buf.is_empty() {
-                return Ok(false);
-            }
-            let len = buf.len();
-            let skipped = probe(&mut finder, buf, &mut dense);
-            reader.consume(skipped);
-            if skipped == len {
-                continue;
-            }
-        }
-        line.clear();
-        if reader.read_until(b'\n', line)? == 0 {
-            return Ok(false);
-        }
-        if regex.is_match(line.strip_suffix(b"\n").unwrap_or(line)) {
-            return Ok(true);
-        }
-    }
-}
-
-fn match_file(
-    regex: &Regex,
-    mut finder: Option<&LineFinder<'_>>,
-    bytes: &[u8],
+    reader: impl Read,
     path: &Path,
     options: &Options,
-) -> (Vec<String>, usize) {
-    let mut lines = Vec::new();
+    buffer: &mut Vec<u8>,
+) -> io::Result<(Vec<u8>, usize)> {
+    let mut output = Vec::new();
     let mut matches = 0;
     let limit = options.max_count.unwrap_or(usize::MAX);
-    let mut start = 0;
+    if limit == 0 {
+        return Ok((output, 0));
+    }
+    let print_lines = !options.count && !options.files_with_matches;
     let mut line_number = 0;
     let mut dense = 0;
-    // Exclude LF from each haystack, but retain CR for the regex to interpret.
-    while start < bytes.len() && matches < limit {
-        if finder.is_some() {
-            let skipped = probe(&mut finder, &bytes[start..], &mut dense);
-            if !options.count {
-                line_number += memchr::memchr_iter(b'\n', &bytes[start..start + skipped]).count();
+    let binary = crate::input::visit_lines(reader, buffer, |mut bytes| {
+        while !bytes.is_empty() {
+            if finder.is_some() {
+                let skipped = probe(&mut finder, bytes, &mut dense);
+                if print_lines {
+                    line_number += memchr::memchr_iter(b'\n', &bytes[..skipped]).count();
+                }
+                bytes = &bytes[skipped..];
+                if bytes.is_empty() {
+                    break;
+                }
             }
-            start += skipped;
-            if start == bytes.len() {
-                break;
+            // Strip only LF, preserving CR and non-UTF-8 bytes.
+            let end = memchr::memchr(b'\n', bytes).unwrap_or(bytes.len());
+            let line = &bytes[..end];
+            bytes = &bytes[(end + 1).min(bytes.len())..];
+            line_number += 1;
+            if !regex.is_match(line) {
+                continue;
+            }
+            matches += 1;
+            if print_lines {
+                write!(output, "{}:{line_number}:", path.display()).unwrap();
+                output.extend_from_slice(line);
+                output.push(b'\n');
+            }
+            if options.files_with_matches || matches == limit {
+                return false;
             }
         }
-        let rest = &bytes[start..];
-        let end = memchr::memchr(b'\n', rest).unwrap_or(rest.len());
-        let line = &rest[..end];
-        start += end + 1;
-        line_number += 1;
-        if !regex.is_match(line) {
-            continue;
-        }
-        matches += 1;
-        if !options.count {
-            let text = String::from_utf8_lossy(line);
-            lines.push(format!("{}:{}:{}", path.display(), line_number, text));
+        true
+    })?;
+    if let Some(offset) = binary {
+        if options.count {
+            matches = 0;
+        } else if matches > 0 {
+            writeln!(
+                output,
+                r#"{}: WARNING: stopped searching binary file after match (found "\0" byte around offset {offset})"#,
+                path.display()
+            )?;
         }
     }
-    (lines, matches)
+    Ok((output, matches))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::BufReader;
+
+    fn match_file(
+        regex: &Regex,
+        finder: Option<&LineFinder<'_>>,
+        bytes: &[u8],
+        path: &Path,
+        options: &Options,
+    ) -> (Vec<u8>, usize) {
+        match_reader(regex, finder, bytes, path, options, &mut Vec::new()).unwrap()
+    }
+
+    fn has_matching_line(
+        regex: &Regex,
+        finder: Option<&LineFinder<'_>>,
+        reader: impl Read,
+        buffer: &mut Vec<u8>,
+    ) -> io::Result<bool> {
+        let opts = Options {
+            files_with_matches: true,
+            ..options()
+        };
+        match_reader(regex, finder, reader, Path::new("x"), &opts, buffer)
+            .map(|(_, count)| count > 0)
+    }
 
     fn options() -> Options {
         Options {
@@ -632,13 +637,7 @@ mod tests {
         let lines: Vec<_> = merged.into_iter().flat_map(|r| r.output).collect();
         assert_eq!(
             lines,
-            [
-                "keep:1:needle",
-                "sub/change:2:needle changed",
-                "sub/miss:1:needle now",
-                "new:1:needle new",
-                "renamed:1:needle"
-            ]
+            b"keep:1:needle\nsub/change:2:needle changed\nsub/miss:1:needle now\nnew:1:needle new\nrenamed:1:needle\n"
         );
         let published = index::load_for_search(&root, None).unwrap();
         let ids = choose_candidates(&published, &query::fixed_strategy(b"needle")).unwrap();
@@ -663,7 +662,7 @@ mod tests {
             &options(),
         );
         assert_eq!(count, 2);
-        assert_eq!(lines, ["x:1:foo foo", "x:3:foo"]);
+        assert_eq!(lines, b"x:1:foo foo\nx:3:foo\n");
     }
 
     #[test]
@@ -680,7 +679,7 @@ mod tests {
             if pattern.contains('\n') {
                 assert_eq!((lines, count), (vec![], 0));
             } else {
-                assert_eq!((lines, count), (vec!["x:3:foo bar".to_owned()], 1));
+                assert_eq!((lines, count), (b"x:3:foo bar\n".to_vec(), 1));
             }
         }
     }
@@ -696,7 +695,14 @@ mod tests {
         ] {
             let (lines, count) = match_file(&regex, None, bytes, Path::new("x"), &options());
             assert_eq!(count, expected.len());
-            assert_eq!(lines, expected);
+            assert_eq!(
+                lines,
+                expected
+                    .iter()
+                    .map(|s| format!("{s}\n"))
+                    .collect::<String>()
+                    .as_bytes()
+            );
         }
     }
 
@@ -712,12 +718,12 @@ mod tests {
                 &options(),
             );
             assert_eq!(count, 2);
-            assert_eq!(lines, ["x:3:foo", "x:4:foo"]);
+            assert_eq!(lines, b"x:3:foo\nx:4:foo\n");
         }
         let regex = Regex::new(r"foo\r?$").unwrap();
         let (lines, count) = match_file(&regex, None, b"foo\r\n", Path::new("x"), &options());
         assert_eq!(count, 1);
-        assert_eq!(lines, ["x:1:foo\r"]);
+        assert_eq!(lines, b"x:1:foo\r\n");
     }
 
     #[test]

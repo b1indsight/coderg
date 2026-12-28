@@ -37,6 +37,12 @@ Both modes use the same [comparison code](../tests/ripgrep_compatibility.rs). A 
 shows the pattern and scope, exit codes and up to three missing and extra
 records, or the tool error. The script returns a nonzero status on failure.
 
+The live comparison also searches a directory with UTF-8 and UTF-16 BOMs,
+invalid UTF-8 bytes, and NULs before and after matches. It compares raw output
+lines and exit status for ordinary searches, file lists, counts and match
+limits. Use a directory target for these cases because ripgrep treats
+explicit file arguments differently during binary detection.
+
 ## Regex corner cases
 
 The [synthetic cases](../tests/fixtures/regex_cases.rs) run separately from the

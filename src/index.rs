@@ -30,7 +30,7 @@ pub(crate) mod events;
 
 mod snapshots;
 
-const VERSION: u32 = 9;
+const VERSION: u32 = 10;
 // Small snapshots do not amortize the parallel walker's worker startup and
 // shutdown costs. This hint only selects how to walk; every file is checked.
 const MAX_SERIAL_WALK_FILES: usize = 512;
@@ -573,7 +573,11 @@ fn hash_file_chunks(
     mut emit: impl FnMut(Vec<ngram::GramHash>) -> Result<()>,
 ) -> Result<()> {
     let file = File::open(path).with_context(|| format!("cannot read {}", path.display()))?;
-    hash_reader_chunks(file, &mut emit).with_context(|| format!("cannot read {}", path.display()))
+    hash_reader_chunks(
+        std::io::BufReader::with_capacity(CHUNK_BYTES, file),
+        &mut emit,
+    )
+    .with_context(|| format!("cannot read {}", path.display()))
 }
 
 fn hash_reader_chunks(
@@ -583,7 +587,8 @@ fn hash_reader_chunks(
     read_chunks(file, |bytes| emit(ngram::hashes_for_chunk(bytes)))
 }
 
-fn read_chunks(mut file: impl Read, mut emit: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+fn read_chunks(file: impl Read, mut emit: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+    let mut file = crate::input::decode(file);
     let mut bytes = [0; CHUNK_BYTES];
     let mut retained = 0;
     loop {
@@ -591,15 +596,26 @@ fn read_chunks(mut file: impl Read, mut emit: impl FnMut(&[u8]) -> Result<()>) -
         while len < bytes.len() {
             match file.read(&mut bytes[len..]) {
                 Ok(0) => break,
-                Ok(count) => len += count,
+                Ok(count) => {
+                    if let Some(nul) = memchr::memchr(0, &bytes[len..len + count]) {
+                        // The first search fill covers at least the first index
+                        // chunk. Only earlier reads (e.g. the BOM probe) can
+                        // have yielded lines there. Later chunks overlap and
+                        // can straddle search fills: keep the entire prefix
+                        // up to the NUL to avoid dropping candidate grams.
+                        let end = if retained == 0 { len } else { len + nul };
+                        if let Some(last) = memchr::memrchr(b'\n', &bytes[..end]) {
+                            emit(&bytes[..=last])?;
+                        }
+                        return Ok(());
+                    }
+                    len += count;
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(error) => {
                     return Err(error.into());
                 }
             }
-        }
-        if retained == 0 && is_binary(&bytes[..len]) {
-            return Ok(());
         }
         if retained > 0 && len == retained {
             break;
@@ -1051,10 +1067,6 @@ fn changed_file_count(old: &[FileState], current: &[FileState]) -> usize {
             .count()
 }
 
-fn is_binary(bytes: &[u8]) -> bool {
-    bytes.iter().take(8192).any(|&byte| byte == 0)
-}
-
 fn searchable_bytes(manifest: &Manifest) -> u64 {
     manifest
         .documents
@@ -1297,10 +1309,10 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-            if nul_position < 8192 {
+            if nul_position < CHUNK_BYTES {
                 assert!(actual.is_empty());
             } else {
-                assert_eq!(actual, ngram::hashes_for_document(&bytes));
+                assert_eq!(actual, ngram::hashes_for_document(&bytes[..CHUNK_BYTES]));
             }
         }
     }
