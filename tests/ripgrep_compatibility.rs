@@ -1,5 +1,5 @@
 //! Run the frozen searches with tests/ripgrep_compatibility.sh or cargo test --test ripgrep_compatibility.
-//! The ignored test independently compares the working tree with local ripgrep.
+//! The ignored tests independently compare against local ripgrep.
 use anyhow::{Context, Result, ensure};
 use flate2::read::GzDecoder;
 use serde::Deserialize;
@@ -9,6 +9,9 @@ use std::{
     path::{Component, Path, PathBuf},
     process::Command,
 };
+
+#[path = "fixtures/regex_cases.rs"]
+mod regex_cases;
 
 #[derive(Deserialize)]
 struct Snapshot {
@@ -117,6 +120,83 @@ fn sample_difference(left: &Matches, right: &Matches) -> Vec<String> {
         .collect()
 }
 
+fn coderg(index: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_coderg"));
+    command.args(["search", "--index-dir"]).arg(index);
+    command
+}
+
+fn ripgrep() -> Command {
+    let mut command = Command::new("rg");
+    command.args(["--no-config", "--color=never", "--no-heading", "-nH"]);
+    command
+}
+
+#[test]
+fn matches_frozen_regex_corner_cases() -> Result<()> {
+    check_corner_cases(false)
+}
+
+#[test]
+#[ignore = "requires ripgrep"]
+fn matches_live_regex_corner_cases() -> Result<()> {
+    check_corner_cases(true)
+}
+
+fn check_corner_cases(live: bool) -> Result<()> {
+    use regex_cases::{Case, EVENTS};
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("tree");
+    fs::create_dir(&root)?;
+    for (name, contents) in regex_cases::FILES {
+        fs::write(root.join(name), contents)?;
+    }
+    let output_modes = [
+        Case {
+            pattern: EVENTS,
+            flags: &["-c"],
+            expected: &["events.log:3\n"],
+        },
+        Case {
+            pattern: EVENTS,
+            flags: &["-m", "1"],
+            expected: &["events.log:2:Fatal\n"],
+        },
+        Case {
+            pattern: EVENTS,
+            flags: &["-l"],
+            expected: &["events.log\n"],
+        },
+    ];
+    for case in regex_cases::CASES.iter().chain(&output_modes) {
+        let expected = if live {
+            search(
+                ripgrep().args(case.flags),
+                &root,
+                case.pattern,
+                Path::new("."),
+            )?
+        } else {
+            Matches::new(
+                i32::from(case.expected.is_empty()),
+                case.expected
+                    .iter()
+                    .map(|line| line.as_bytes().to_vec())
+                    .collect(),
+            )
+        };
+        let actual = search(
+            coderg(&temp.path().join("index")).args(case.flags),
+            &root,
+            case.pattern,
+            Path::new("."),
+        )?;
+        assert_eq!(actual, expected, "{:?} {:?}", case.flags, case.pattern);
+    }
+    Ok(())
+}
+
 #[test]
 fn matches_frozen_ripgrep_results() -> Result<()> {
     let bytes = include_bytes!("fixtures/ripgrep_compatibility_baseline.json.gz");
@@ -167,22 +247,10 @@ fn replay(mut snapshot: Option<Snapshot>) -> Result<()> {
                     record.lines.into_iter().map(String::into_bytes).collect(),
                 ))
             } else {
-                search(
-                    Command::new("rg").args([
-                        "--no-config",
-                        "--color=never",
-                        "--no-heading",
-                        "-nH",
-                    ]),
-                    &root,
-                    pattern,
-                    &rg_target,
-                )
+                search(&mut ripgrep(), &root, pattern, &rg_target)
             };
             let actual = search(
-                Command::new(env!("CARGO_BIN_EXE_coderg"))
-                    .args(["search", "--index-dir"])
-                    .arg(temp.path().join("index")),
+                &mut coderg(&temp.path().join("index")),
                 &root,
                 pattern,
                 Path::new("."),

@@ -8,6 +8,10 @@ mod query;
 mod search;
 mod segment;
 
+#[cfg(test)]
+#[path = "../tests/fixtures/regex_cases.rs"]
+mod regex_cases;
+
 use std::path::PathBuf;
 
 use anyhow::Result;

@@ -12,6 +12,31 @@
 将各组取并集。只要任一分支没有可用组，或者合计超过 128 个变体，
 就放弃这次过滤。候选仍由原有的逐行正则匹配器验证，无需重建索引。
 
+## 组合规则时如何验证分支覆盖
+
+把 `let x = rare_handler(a);` 和 `return legacy_hook(x);` 放在不同文件里，
+用上面的表达式查询整个目录。默认规则把两个字面量组成一个 OR 条件，
+用于筛选文件和行。只有两个字面量都没出现时才能跳过这一行。
+去掉 `InteriorAlternation` 后，这个表达式不再产生过滤条件，两份文件仍须命中。
+
+在表达式末尾添加 `|x?`，即使启用全部规则也应放弃过滤，因为只有 `x` 的行
+同样能匹配。见 [分支覆盖测试](../src/query.rs) 中的
+`filters_interior_literals_only_with_complete_alternation_coverage` 和
+[ripgrep 边界用例](ripgrep-compatibility.md#regex-corner-cases)。
+
+再用一个日志文件验证行号和候选行的顺序。在空目录中运行
+
+```sh
+printf 'quiet\nFatal\nErrorCode\nWarning\nError' > events.log
+coderg search '^(?:Error|Warning|Fatal)$' .
+```
+
+搜索器跳过第一行，在第二行的 `Fatal` 停下。第三行包含 `Error`，
+但原正则要求匹配整行，因此排除 `ErrorCode`。输出应为第 2、4、5 行，
+包括末尾没有换行符的 `Error`。`-m 1` 只输出第 2 行，`-c` 报告 3 行，
+`-l` 只输出 `events.log`。见 [跳行测试](../src/search.rs) 中的
+`line_filter_stops_at_the_first_matching_alternative_in_the_file`。
+
 ## macOS 文件变化检测
 
 上次快照不超过 512 个文件时，全量扫描仍使用串行遍历。初次建索引和较大快照
