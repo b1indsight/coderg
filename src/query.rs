@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use regex_syntax::ParserBuilder;
 
 mod literals;
-use literals::{DEFAULT_RULES, Rule, required_literal_groups};
+use literals::{DEFAULT_RULES, Rule, preferred_group, required_literal_groups};
 
 use crate::ngram;
 
@@ -13,6 +13,9 @@ pub const MAX_INDEX_LOOKUPS: usize = 128;
 /// Union of literal branches, each requiring the intersection of its grams.
 pub type GramGroup = Vec<Vec<ngram::GramHash>>;
 
+/// A complete set of alternatives. Matching requires at least one of them.
+pub type LiteralGroup = Vec<Vec<u8>>;
+
 #[cfg(test)]
 pub fn literal_strategies(pattern: &str, ignore_case: bool) -> Result<Vec<GramGroup>> {
     Ok(search_plan(pattern, ignore_case)?.0)
@@ -20,8 +23,11 @@ pub fn literal_strategies(pattern: &str, ignore_case: bool) -> Result<Vec<GramGr
 
 /// Intersect groups, union branches within a group, intersect grams within a
 /// branch. An empty plan means there is no safe index filter.
-/// The optional literal must occur in every matching line.
-pub fn search_plan(pattern: &str, ignore_case: bool) -> Result<(Vec<GramGroup>, Option<Vec<u8>>)> {
+/// Every matching line contains at least one literal from the optional group.
+pub fn search_plan(
+    pattern: &str,
+    ignore_case: bool,
+) -> Result<(Vec<GramGroup>, Option<LiteralGroup>)> {
     plan_with(pattern, ignore_case, DEFAULT_RULES)
 }
 
@@ -30,7 +36,7 @@ fn plan_with(
     pattern: &str,
     ignore_case: bool,
     rules: &[Rule],
-) -> Result<(Vec<GramGroup>, Option<Vec<u8>>)> {
+) -> Result<(Vec<GramGroup>, Option<LiteralGroup>)> {
     let hir = ParserBuilder::new()
         .case_insensitive(ignore_case)
         .multi_line(true)
@@ -38,24 +44,31 @@ fn plan_with(
         .build()
         .parse(pattern)
         .with_context(|| format!("invalid regular expression {pattern:?}"))?;
+    let groups = required_literal_groups(&hir, rules);
     let mut strategies = Vec::new();
-    let mut required = None;
-    for mut literals in required_literal_groups(&hir, rules) {
+    for literals in &groups {
         let covers: Vec<_> = literals
             .iter()
             .map(|literal| ngram::covering_hashes(literal, MAX_INDEX_LOOKUPS))
             .collect();
         push_strategy(covers, &mut strategies);
-        // Only a singleton OR group guarantees one literal on every branch.
-        if let [literal] = literals.as_slice()
-            && required
-                .as_ref()
-                .is_none_or(|prev: &Vec<u8>| prev.len() < literal.len())
-        {
-            required = literals.pop();
-        }
     }
-    Ok((strategies, required))
+    // Select from the original bytes. Gram simplification can remove a
+    // branch whose literal is still needed to recognize matching lines.
+    let eligible = groups
+        .into_iter()
+        .filter(|group| group.iter().all(|s| is_line_literal(s)));
+    Ok((strategies, preferred_group(eligible)))
+}
+
+fn is_line_literal(literal: &[u8]) -> bool {
+    literal.len() >= ngram::MIN_GRAM && !literal.contains(&b'\n')
+}
+
+/// Case-sensitive fixed strings need no parsing or alternative expansion.
+pub fn fixed_plan(literal: &[u8]) -> (Vec<GramGroup>, Option<LiteralGroup>) {
+    let group = is_line_literal(literal).then(|| vec![literal.to_vec()]);
+    (fixed_strategy(literal), group)
 }
 
 fn push_strategy(covers: GramGroup, strategies: &mut Vec<GramGroup>) {
@@ -87,13 +100,9 @@ pub fn fixed_strategy(literal: &[u8]) -> Vec<GramGroup> {
 }
 
 #[cfg(test)]
-#[path = "../tests/fixtures/regex_cases.rs"]
-mod regex_cases;
-
-#[cfg(test)]
 mod tests {
     use super::*;
-    use literals::LiteralGroup;
+    use crate::regex_cases;
     use regex::bytes::{Regex, RegexBuilder};
 
     fn index_allows(strategies: &[GramGroup], document: &[u8]) -> bool {
@@ -132,7 +141,7 @@ mod tests {
     fn filtered_hits(
         regex: &Regex,
         groups: &[GramGroup],
-        literal: Option<&[u8]>,
+        literals: Option<&[Vec<u8>]>,
         files: &[(&str, &str)],
     ) -> Vec<String> {
         let mut hits = Vec::new();
@@ -141,8 +150,11 @@ mod tests {
                 continue;
             }
             for (i, line) in text.split_terminator('\n').enumerate() {
-                if literal.is_none_or(|s| memchr::memmem::find(line.as_bytes(), s).is_some())
-                    && regex.is_match(line.as_bytes())
+                if literals.is_none_or(|group| {
+                    group
+                        .iter()
+                        .any(|s| memchr::memmem::find(line.as_bytes(), s).is_some())
+                }) && regex.is_match(line.as_bytes())
                 {
                     hits.push(format!("{file}:{}:{line}\n", i + 1));
                 }
@@ -162,17 +174,20 @@ mod tests {
         let suffix = plan(&[Suffix]);
         assert_eq!(
             prefix,
-            (fixed_strategy(b"needle"), Some(b"needle".to_vec()))
+            (fixed_strategy(b"needle"), Some(vec![b"needle".to_vec()]))
         );
-        assert_eq!(suffix, (fixed_strategy(b"end"), Some(b"end".to_vec())));
+        assert_eq!(
+            suffix,
+            (fixed_strategy(b"end"), Some(vec![b"end".to_vec()]))
+        );
         let both = plan(&[Prefix, Suffix]);
         assert_eq!(both.0, [prefix.0.clone(), suffix.0.clone()].concat());
-        assert_eq!(both.1.as_deref(), Some(b"needle".as_slice()));
+        assert_eq!(both.1, prefix.1);
         let regex = Regex::new(pattern).unwrap();
         let files = [("demo", "needle-end\nneedle\nend\nend-needle\n")];
-        for (groups, literal) in [plan(&[]), prefix, suffix, both] {
+        for (groups, literals) in [plan(&[]), prefix, suffix, both] {
             assert_eq!(
-                filtered_hits(&regex, &groups, literal.as_deref(), &files),
+                filtered_hits(&regex, &groups, literals.as_deref(), &files),
                 ["demo:1:needle-end\n"]
             );
         }
@@ -186,12 +201,12 @@ mod tests {
             ([Prefix, Suffix], b"left", b"tail"),
             ([Suffix, Prefix], b"tail", b"left"),
         ] {
-            let (groups, literal) = plan_with("left.*tail", false, &rules).unwrap();
+            let (groups, literals) = plan_with("left.*tail", false, &rules).unwrap();
             assert_eq!(
                 groups,
                 [fixed_strategy(first), fixed_strategy(second)].concat()
             );
-            assert_eq!(literal.as_deref(), Some(first.as_slice()));
+            assert_eq!(literals, Some(vec![first.to_vec()]));
         }
     }
 
@@ -215,17 +230,17 @@ mod tests {
                     .enumerate()
                     .filter_map(|(i, &rule)| (mask & (1 << i) != 0).then_some(rule))
                     .collect();
-                let (groups, literal) = plan_with(&pattern, ignore_case, &rules).unwrap();
+                let (groups, literals) = plan_with(&pattern, ignore_case, &rules).unwrap();
                 if !rules
                     .iter()
                     .any(|r| matches!(r, Rule::Prefix | Rule::Suffix))
                 {
                     assert!(
-                        groups.is_empty() && literal.is_none(),
+                        groups.is_empty() && literals.is_none(),
                         "{pattern:?} {rules:?}"
                     );
                 }
-                let hits = filtered_hits(&regex, &groups, literal.as_deref(), regex_cases::FILES);
+                let hits = filtered_hits(&regex, &groups, literals.as_deref(), regex_cases::FILES);
                 assert_eq!(hits, case.expected, "{pattern:?} {rules:?}");
             }
         }
@@ -233,8 +248,29 @@ mod tests {
 
     #[test]
     fn alternation_becomes_a_union() {
-        let strategies = literal_strategies("foobar|quuxxx", false).unwrap();
-        assert!(strategies.iter().any(|strategy| strategy.len() == 2));
+        let (strategies, literals) = search_plan(regex_cases::EVENTS, false).unwrap();
+        assert!(strategies.iter().any(|strategy| strategy.len() == 3));
+        assert_eq!(
+            literals,
+            Some(vec![
+                b"Error".to_vec(),
+                b"Fatal".to_vec(),
+                b"Warning".to_vec()
+            ])
+        );
+    }
+
+    #[test]
+    fn line_filter_selects_one_complete_eligible_group() {
+        let group = |pattern| search_plan(pattern, false).unwrap().1;
+        assert_eq!(group("foo.*(?:Warning|Fatal)"), Some(vec![b"foo".to_vec()]));
+        assert_eq!(
+            group("(?:foo|bar).*(?:Warning|Fatal)"),
+            Some(vec![b"Fatal".to_vec(), b"Warning".to_vec()])
+        );
+        // A pattern spanning LF could hide a candidate on the preceding line.
+        assert_eq!(group(r"foo\nbar|okay"), None);
+        assert_eq!(group("okay|x"), None);
     }
 
     #[test]
@@ -244,10 +280,13 @@ mod tests {
             b"let x = rare_handler(arg);".to_vec(),
             b"return legacy_hook(x);".to_vec(),
         ];
-        let (groups, literal) = search_plan(pattern, false).unwrap();
+        let (groups, literals) = search_plan(pattern, false).unwrap();
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].len(), 2);
-        assert_eq!(literal, None);
+        assert_eq!(
+            literals,
+            Some(vec![b"legacy_hook(".to_vec(), b"rare_handler(".to_vec()])
+        );
         let mut without_union = DEFAULT_RULES.to_vec();
         without_union.retain(|r| !matches!(r, Rule::InteriorAlternation));
         assert_eq!(

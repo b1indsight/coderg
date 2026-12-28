@@ -4,13 +4,22 @@ use regex_syntax::hir::{
     literal::{ExtractKind, Extractor},
 };
 
-use super::{MAX_INDEX_LOOKUPS, MAX_LITERAL_VARIANTS};
+use super::{LiteralGroup, MAX_INDEX_LOOKUPS, MAX_LITERAL_VARIANTS};
 use crate::ngram;
 
 // Bound a single class independently of combinations across small classes.
 const MAX_INITIAL_CLASS_VARIANTS: usize = 16;
 
-pub(super) type LiteralGroup = Vec<Vec<u8>>;
+/// Prefer fewer alternatives, then longer literals for selectivity.
+/// On ties keep the first group discovered by the ordered rules.
+pub(super) fn preferred_group(groups: impl Iterator<Item = LiteralGroup>) -> Option<LiteralGroup> {
+    groups.min_by_key(|group| {
+        (
+            group.len(),
+            std::cmp::Reverse(group.iter().map(Vec::len).min()),
+        )
+    })
+}
 
 /// Extractors inspect a node. Traversal rules reuse the selected extractors
 /// without turning additional rules on in a window or alternative.
@@ -124,13 +133,7 @@ impl Planner<'_> {
         for branch in branches {
             let mut required = Vec::new();
             self.collect(branch, &mut required);
-            // Prefer fewer alternatives, then longer literals for selectivity.
-            let group = required.into_iter().min_by_key(|group| {
-                (
-                    group.len(),
-                    std::cmp::Reverse(group.iter().map(Vec::len).min()),
-                )
-            })?;
+            let group = preferred_group(required.into_iter())?;
             if union.len() + group.len() > MAX_LITERAL_VARIANTS {
                 return None;
             }

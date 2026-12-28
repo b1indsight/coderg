@@ -144,13 +144,32 @@ fn matches_live_regex_corner_cases() -> Result<()> {
 }
 
 fn check_corner_cases(live: bool) -> Result<()> {
+    use regex_cases::{Case, EVENTS};
+
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("tree");
     fs::create_dir(&root)?;
     for (name, contents) in regex_cases::FILES {
         fs::write(root.join(name), contents)?;
     }
-    for case in regex_cases::CASES {
+    let output_modes = [
+        Case {
+            pattern: EVENTS,
+            flags: &["-c"],
+            expected: &["events.log:3\n"],
+        },
+        Case {
+            pattern: EVENTS,
+            flags: &["-m", "1"],
+            expected: &["events.log:2:Fatal\n"],
+        },
+        Case {
+            pattern: EVENTS,
+            flags: &["-l"],
+            expected: &["events.log\n"],
+        },
+    ];
+    for case in regex_cases::CASES.iter().chain(&output_modes) {
         let expected = if live {
             search(
                 ripgrep().args(case.flags),

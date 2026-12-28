@@ -50,8 +50,8 @@ coderg search '^(?:Error|Warning|Fatal)$' .
 # events.log:5:Error
 ```
 
-Today the index admits the file and the search loop checks every line. The
-new plan must supply all three literals to one line filter. Check that the
+The index admits the file. The plan supplies all three literals to one
+line filter. Check that the
 first probe skips `quiet\n` and stops at `Fatal` even though `Error` appears
 first in the pattern. The original regex rejects `ErrorCode`. Expect count 3
 with `-c`, only line 2 with `-m 1`, and just the filename with `-l`. Compare
@@ -109,7 +109,7 @@ the index and line filters. Only the default planner runs through the CLI.
 
 ### Cross-module interface and behavior
 
-Rule composition stays inside `query`. [`search_plan`](../../src/query.rs#L24)
+Rule composition stays inside `query`. [`search_plan`](../../src/query.rs#L27)
 selects the [default ordered list](../../src/query/literals.rs). Its second
 result changes from one byte string to one complete literal group.
 
@@ -144,14 +144,14 @@ fn plan_with(pattern: &str, ignore_case: bool, rules: &[Rule])
   discovered. This preserves the longest singleton preference. Every member
   must be at least three bytes and LF-free. Reject an ineligible group as a
   whole. Return `None` when none qualify. Keep the existing variant budget.
-- [`search`](../../src/search.rs#L79) builds one shared byte matcher per query.
+- [`search`](../../src/search.rs#L37) builds one shared byte matcher per query.
   Keep `memchr::memmem::Finder` for singletons and case-sensitive fixed strings.
   For multiple alternatives use the already locked [`aho-corasick`](../../Cargo.lock#L12)
   crate as a direct dependency. If construction fails, continue with full
   regex verification. Neither case folding nor HIR analysis is repeated here.
 - Both full-file and streaming searches skip only complete lines preceding
-  the earliest candidate line. A literal cannot span LF, so the first completed
-  match identifies that line even when alternatives overlap. Preserve partial
+  the earliest candidate line. A literal cannot span LF, so the leftmost
+  hit identifies that line even when alternatives overlap. Preserve partial
   lines across buffers and verify the whole candidate line with the original
   regex. Keep line numbering, per-file limits, first-hit exit and the existing
   per-file fallback after four consecutive skips below 64 bytes.

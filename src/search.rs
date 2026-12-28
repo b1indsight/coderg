@@ -5,6 +5,7 @@ use std::{
     path::Path,
 };
 
+use aho_corasick::{AhoCorasick, MatchKind};
 use anyhow::{Context, Result};
 use memchr::memmem::Finder;
 use rayon::prelude::*;
@@ -25,15 +26,27 @@ pub struct Options {
 struct Matcher<'a> {
     scope: &'a Path,
     regex: Regex,
-    finder: Option<Finder<'a>>,
+    finder: Option<LineFinder<'a>>,
+}
+
+enum LineFinder<'a> {
+    Single(Finder<'a>),
+    Multiple(AhoCorasick),
 }
 
 impl<'a> Matcher<'a> {
-    fn new(regex: Regex, literal: Option<&'a [u8]>, scope: &'a Path) -> Self {
-        // Finder selects a rare byte pair and SIMD backend where supported.
-        let finder = literal
-            .filter(|s| s.len() >= ngram::MIN_GRAM && !s.contains(&b'\n'))
-            .map(Finder::new);
+    fn new(regex: Regex, literals: Option<&'a [Vec<u8>]>, scope: &'a Path) -> Self {
+        let finder = match literals {
+            None | Some([]) => None,
+            Some([single]) => Some(LineFinder::Single(Finder::new(single))),
+            // This filter is optional. If the complete automaton can't be
+            // built, verify all lines instead of searching a partial set.
+            Some(group) => AhoCorasick::builder()
+                .match_kind(MatchKind::LeftmostFirst)
+                .build(group)
+                .ok()
+                .map(LineFinder::Multiple),
+        };
         Self {
             regex,
             finder,
@@ -76,15 +89,12 @@ pub fn run(
         index::open_for_scope(&scope, requested_index_dir, options.no_refresh, budget)?;
     let root = disk_index.manifest.root.clone();
     let prefix = scope.strip_prefix(&root)?;
-    let (strategies, literal) = if options.fixed_strings && !options.ignore_case {
-        (
-            query::fixed_strategy(pattern.as_bytes()),
-            Some(pattern.as_bytes().to_vec()),
-        )
+    let (strategies, literals) = if options.fixed_strings && !options.ignore_case {
+        query::fixed_plan(pattern.as_bytes())
     } else {
         query::search_plan(&regex_pattern, options.ignore_case)?
     };
-    let matcher = Matcher::new(regex, literal.as_deref(), prefix);
+    let matcher = Matcher::new(regex, literals.as_deref(), prefix);
     let search = |index: &index::DiskIndex| {
         let ids = choose_candidates(index, &strategies)?;
         match_candidates(index, &ids, &matcher, options)
@@ -449,13 +459,19 @@ fn intersect_postings(
 
 // Skip only complete lines before the first literal. Without a hit the final
 // partial line may still contain a literal spanning two reader buffers.
-fn skip_lines(finder: &Finder<'_>, bytes: &[u8]) -> usize {
-    let end = finder.find(bytes).unwrap_or(bytes.len());
+fn skip_lines(finder: &LineFinder<'_>, bytes: &[u8]) -> usize {
+    let end = match finder {
+        LineFinder::Single(single) => single.find(bytes),
+        // All alternatives are LF-free. The leftmost hit identifies the
+        // earliest candidate line even when alternatives overlap.
+        LineFinder::Multiple(multi) => multi.find(bytes).map(|m| m.start()),
+    }
+    .unwrap_or(bytes.len());
     memchr::memrchr(b'\n', &bytes[..end]).map_or(0, |i| i + 1)
 }
 
 // Stop probing dense inputs after four consecutive short skips.
-fn probe(finder: &mut Option<&Finder<'_>>, bytes: &[u8], dense: &mut usize) -> usize {
+fn probe(finder: &mut Option<&LineFinder<'_>>, bytes: &[u8], dense: &mut usize) -> usize {
     let Some(search) = finder else { return 0 };
     let skipped = skip_lines(search, bytes);
     if skipped < 64 {
@@ -473,7 +489,7 @@ fn probe(finder: &mut Option<&Finder<'_>>, bytes: &[u8], dense: &mut usize) -> u
 // Strip only LF, preserving CR and non-UTF-8 bytes just like match_file.
 fn has_matching_line(
     regex: &Regex,
-    mut finder: Option<&Finder<'_>>,
+    mut finder: Option<&LineFinder<'_>>,
     mut reader: impl BufRead,
     line: &mut Vec<u8>,
 ) -> io::Result<bool> {
@@ -506,7 +522,7 @@ fn has_matching_line(
 
 fn match_file(
     regex: &Regex,
-    mut finder: Option<&Finder<'_>>,
+    mut finder: Option<&LineFinder<'_>>,
     bytes: &[u8],
     path: &Path,
     options: &Options,
@@ -577,9 +593,10 @@ mod tests {
         fs::write(root.join("sub/miss"), "absent").unwrap();
         index::build(&root, None, budget).unwrap();
         let mut index = index::load_for_search(&root, None).unwrap();
+        let (_, literals) = query::fixed_plan(b"needle");
         let regex = Matcher::new(
             Regex::new("needle").unwrap(),
-            Some(b"needle"),
+            literals.as_deref(),
             Path::new(""),
         );
         let options = options();
@@ -716,7 +733,7 @@ mod tests {
         let regex = Regex::new("^needle$").unwrap();
         let mut line = Vec::new();
         let reader = |bytes: &'static [u8]| BufReader::with_capacity(4, bytes.chain(Unreadable));
-        let finder = Finder::new(b"needle");
+        let finder = LineFinder::Single(Finder::new(b"needle"));
         let mut check = |bytes| has_matching_line(&regex, Some(&finder), reader(bytes), &mut line);
         assert!(check(b"miss\nneedle\n").unwrap());
         assert!(check(b"miss\n").is_err());
@@ -733,12 +750,14 @@ mod tests {
             "^$",
             r"\Aneedle\z",
             "needle$",
+            r"^(?:needle|other)$",
+            r"(?-u:\xFFfoo|barbaz)",
             r"(?s)foo.*bar",
             r"(?-u:\xFF)",
         ] {
             let regex = RegexBuilder::new(pattern).multi_line(true).build().unwrap();
-            let (_, literal) = query::search_plan(pattern, false).unwrap();
-            let matcher = Matcher::new(regex.clone(), literal.as_deref(), Path::new(""));
+            let (_, literals) = query::search_plan(pattern, false).unwrap();
+            let matcher = Matcher::new(regex.clone(), literals.as_deref(), Path::new(""));
             for bytes in [
                 b"".as_slice(),
                 b"\n",
@@ -747,6 +766,8 @@ mod tests {
                 b"needle\r\n",
                 b"needleX",
                 b"\xff\n",
+                b"miss\n\xfffoo",
+                b"miss\nother",
                 b"x\nneedle",
                 &long,
             ] {
@@ -766,6 +787,35 @@ mod tests {
     }
 
     #[test]
+    fn line_filter_stops_at_the_first_matching_alternative_in_the_file() {
+        use crate::regex_cases::{EVENT_LOG, EVENTS};
+
+        // The first log event is the last branch. Scanning only for Error
+        // would skip Fatal, and accepting literal hits would count ErrorCode.
+        let (_, literals) = query::search_plan(EVENTS, false).unwrap();
+        let matcher = Matcher::new(
+            Regex::new(EVENTS).unwrap(),
+            literals.as_deref(),
+            Path::new(""),
+        );
+        let bytes = EVENT_LOG.as_bytes();
+        let finder = matcher.finder.as_ref().expect("expected an OR filter");
+        assert_eq!(skip_lines(finder, bytes), b"quiet\n".len());
+        let run = |finder| {
+            match_file(
+                &matcher.regex,
+                finder,
+                bytes,
+                Path::new("events.log"),
+                &options(),
+            )
+        };
+        let filtered = run(Some(finder));
+        assert_eq!(filtered, run(None));
+        assert_eq!(filtered.1, 3);
+    }
+
+    #[test]
     fn prefilter_preserves_line_numbers_counts_and_limits() {
         let mut bytes = b"miss\n\n".repeat(500);
         bytes.extend_from_slice(b"xneedle\nneedle\r\nneedle needle\n\xffneedle\n");
@@ -775,14 +825,15 @@ mod tests {
             "needle",
             r"^needle\r?$",
             "needle|other",
+            "needle|eed",
             "(?i)needle",
             "needle?",
             "",
         ] {
             let regex = RegexBuilder::new(pattern).multi_line(true).build().unwrap();
-            let (_, literal) = query::search_plan(pattern, false).unwrap();
-            let matcher = Matcher::new(regex, literal.as_deref(), Path::new(""));
-            if pattern == "needle" {
+            let (_, literals) = query::search_plan(pattern, false).unwrap();
+            let matcher = Matcher::new(regex, literals.as_deref(), Path::new(""));
+            if matches!(pattern, "needle" | "needle|other" | "(?i)needle") {
                 assert!(matcher.finder.is_some());
             }
             for count in [false, true] {

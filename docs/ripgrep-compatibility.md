@@ -51,6 +51,8 @@ cargo test --locked --test ripgrep_compatibility regex_corner_cases -- --include
 The cases cover short and optional branches, interior alternatives in separate
 files, CRLF, blank lines, an empty file, a missing final LF, line boundaries,
 bounded expansion, Unicode folding, scoped case flags and fixed strings.
+The [log example](interior-alternation.md) puts the last alternative first
+in the file and includes a literal hit that fails the full-line regex.
 The [query test](../src/query.rs) `rule_subsets_preserve_ripgrep_hits` checks
 the same expected records for every subset of the default rules in their
 original order. The CLI always uses the default combination.

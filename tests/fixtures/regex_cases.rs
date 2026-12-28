@@ -6,8 +6,11 @@ pub const FILES: &[(&str, &str)] = &[
     ("c", "let x = rare_handler(a);\npre00post\n"),
     ("d", "return legacy_hook(x);\npreGGpost\npreFFpost"),
     ("e", ""),
+    ("events.log", EVENT_LOG),
 ];
 
+pub const EVENT_LOG: &str = "quiet\nFatal\nErrorCode\nWarning\nError";
+pub const EVENTS: &str = r"^(?:Error|Warning|Fatal)$";
 pub const HANDLERS: &str = r"\w+\s*=\s*rare_handler\(.*|\s*return\s+legacy_hook\(.+";
 
 pub struct Case {
@@ -17,6 +20,15 @@ pub struct Case {
 }
 
 pub const CASES: &[Case] = &[
+    Case {
+        flags: &[],
+        pattern: EVENTS,
+        expected: &[
+            "events.log:2:Fatal\n",
+            "events.log:4:Warning\n",
+            "events.log:5:Error\n",
+        ],
+    },
     Case {
         flags: &[],
         pattern: r"^(?:needle|x)$",
