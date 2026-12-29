@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Read, Write},
     path::Path,
@@ -11,7 +11,7 @@ use memchr::memmem::Finder;
 use rayon::prelude::*;
 use regex::bytes::{Regex, RegexBuilder};
 
-use crate::{build::MemoryBudget, index, ngram, query};
+use crate::{build::MemoryBudget, index, input, ngram, query};
 
 pub struct Options {
     pub hidden: bool,
@@ -57,6 +57,12 @@ impl<'a> Matcher<'a> {
 
 struct FileResult {
     id: u32,
+    // Late NULs depend on the final set of paths after reconciliation.
+    hit: Option<Hit>,
+}
+
+struct Hit {
+    buffer_len: usize,
     output: Vec<u8>,
     matches: usize,
 }
@@ -131,10 +137,10 @@ pub fn run(
             replay.remember(&disk_index);
         }
         if let Some(results) = speculative {
-            return print_results(&disk_index, results, options, prefix);
+            return print_results(&disk_index, results, options, &matcher);
         }
     }
-    print_results(&disk_index, search(&disk_index)?, options, prefix)
+    print_results(&disk_index, search(&disk_index)?, options, &matcher)
 }
 
 fn install_refresh(
@@ -244,6 +250,37 @@ fn reconcile(
     Ok(Some(merged))
 }
 
+fn visible<'a>(path: &'a Path, scope: &Path, hidden: bool) -> Option<&'a Path> {
+    let relative = path.strip_prefix(scope).ok()?;
+    if !hidden
+        && relative
+            .components()
+            .any(|part| part.as_os_str().as_encoded_bytes().starts_with(b"."))
+    {
+        return None;
+    }
+    Some(relative)
+}
+
+fn match_path(
+    full_path: &Path,
+    relative: &Path,
+    regex: &Regex,
+    finder: Option<&LineFinder<'_>>,
+    options: &Options,
+    buffer: &mut Vec<u8>,
+) -> Result<Option<Hit>> {
+    let read_error = || format!("cannot read {}", full_path.display());
+    let file = fs::File::open(full_path).with_context(read_error)?;
+    let (output, matches) =
+        match_reader(regex, finder, file, relative, options, buffer).with_context(read_error)?;
+    Ok((matches > 0).then_some(Hit {
+        output,
+        matches,
+        buffer_len: buffer.len(),
+    }))
+}
+
 fn match_candidates(
     disk_index: &index::DiskIndex,
     candidates: &[u32],
@@ -257,58 +294,121 @@ fn match_candidates(
             || (matcher.regex.clone(), Vec::new()),
             |(regex, buffer), &id| -> Result<_> {
                 let path = disk_index.document_path(id)?;
-                let Ok(relative) = path.strip_prefix(matcher.scope) else {
+                let Some(relative) = visible(path, matcher.scope, options.hidden) else {
                     return Ok(None);
                 };
-                if !options.hidden
-                    && relative
-                        .components()
-                        .any(|part| part.as_os_str().as_encoded_bytes().starts_with(b"."))
-                {
-                    return Ok(None);
+                if disk_index.reader_profile(id)?.late_nul {
+                    return Ok(Some(FileResult { id, hit: None }));
                 }
-                let full_path = root.join(path);
-                let read_error = || format!("cannot read {}", full_path.display());
-                let file = fs::File::open(&full_path).with_context(read_error)?;
-                let (output, matches) = match_reader(
+                buffer.truncate(input::INITIAL);
+                let hit = match_path(
+                    &root.join(path),
+                    relative,
                     regex,
                     matcher.finder.as_ref(),
-                    file,
-                    relative,
                     options,
                     buffer,
-                )
-                .with_context(read_error)?;
-                Ok((matches > 0).then_some(FileResult {
-                    id,
-                    output,
-                    matches,
-                }))
+                )?;
+                Ok(hit.map(|hit| FileResult { id, hit: Some(hit) }))
             },
         )
         .collect::<Result<_>>()?;
     Ok(results.into_iter().flatten().collect())
 }
 
+// rg --sort path reuses one growing buffer. Even a file ruled out by
+// postings can enlarge it. Replay just those growth events and the reads
+// whose NUL-containing fill depends on the inherited size.
+fn resolve_binary(
+    index: &index::DiskIndex,
+    results: &mut [FileResult],
+    options: &Options,
+    matcher: &Matcher<'_>,
+) -> Result<()> {
+    if results.iter().all(|r| r.hit.is_some()) {
+        return Ok(());
+    }
+    enum Event<'a> {
+        Grow(usize),
+        Read(&'a mut Option<Hit>),
+    }
+    let mut events = BTreeMap::new();
+    for &id in index.long_line_ids().iter() {
+        let path = index.document_path(id)?;
+        if visible(path, matcher.scope, options.hidden).is_some() {
+            let size = input::capacity(index.reader_profile(id)?.growth);
+            events.insert(path, Event::Grow(size));
+        }
+    }
+    for result in results {
+        if let Some(hit) = &result.hit {
+            // -l and -m may stop before reaching an oversized line.
+            if (options.files_with_matches || options.max_count.is_some())
+                && index.reader_profile(result.id)?.growth != 0
+            {
+                events.insert(index.document_path(result.id)?, Event::Grow(hit.buffer_len));
+            }
+        } else {
+            events.insert(
+                index.document_path(result.id)?,
+                Event::Read(&mut result.hit),
+            );
+        }
+    }
+    let mut capacity = input::INITIAL;
+    let mut buffer = Vec::new();
+    for (path, event) in events {
+        match event {
+            Event::Grow(size) => capacity = capacity.max(size),
+            Event::Read(hit) => {
+                let full = index.manifest.root.join(path);
+                // A decoded file fits in twice its on-disk size, including
+                // UTF-16 expansion. Avoid allocating a previous huge line
+                // again for a small file.
+                let bound = (fs::metadata(&full)?.len() as usize)
+                    .saturating_mul(2)
+                    .saturating_add(4);
+                buffer.resize(capacity.min(bound), 0);
+                *hit = match_path(
+                    &full,
+                    path.strip_prefix(matcher.scope)?,
+                    &matcher.regex,
+                    matcher.finder.as_ref(),
+                    options,
+                    &mut buffer,
+                )?;
+                capacity = capacity.max(buffer.len());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn print_results(
     disk_index: &index::DiskIndex,
     mut results: Vec<FileResult>,
     options: &Options,
-    prefix: &Path,
+    matcher: &Matcher<'_>,
 ) -> Result<bool> {
+    resolve_binary(disk_index, &mut results, options, matcher)?;
     results.sort_by_key(|result| result.id);
     let mut stdout = io::stdout().lock();
-    for result in &results {
-        let path = disk_index.document_path(result.id)?.strip_prefix(prefix)?;
+    let mut found = false;
+    for result in results {
+        let Some(hit) = result.hit else { continue };
+        found = true;
+        let path = disk_index
+            .document_path(result.id)?
+            .strip_prefix(matcher.scope)?;
         if options.files_with_matches {
             writeln!(stdout, "{}", path.display())?;
         } else if options.count {
-            writeln!(stdout, "{}:{}", path.display(), result.matches)?;
+            writeln!(stdout, "{}:{}", path.display(), hit.matches)?;
         } else {
-            stdout.write_all(&result.output)?;
+            stdout.write_all(&hit.output)?;
         }
     }
-    Ok(!results.is_empty())
+    Ok(found)
 }
 
 // Only flatten complete conjunctions. Leave alternatives and plans that need
@@ -634,7 +734,10 @@ mod tests {
             .unwrap()
             .unwrap();
         merged.sort_by_key(|r| r.id);
-        let lines: Vec<_> = merged.into_iter().flat_map(|r| r.output).collect();
+        let lines: Vec<_> = merged
+            .into_iter()
+            .flat_map(|r| r.hit.unwrap().output)
+            .collect();
         assert_eq!(
             lines,
             b"keep:1:needle\nsub/change:2:needle changed\nsub/miss:1:needle now\nnew:1:needle new\nrenamed:1:needle\n"
@@ -646,7 +749,7 @@ mod tests {
             lines,
             stored
                 .into_iter()
-                .flat_map(|r| r.output)
+                .flat_map(|r| r.hit.unwrap().output)
                 .collect::<Vec<_>>()
         );
     }

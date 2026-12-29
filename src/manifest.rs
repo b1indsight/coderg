@@ -10,7 +10,7 @@ use std::{
 pub mod view;
 
 pub const FILE_NAME: &str = "manifest.bin";
-const MAGIC: &[u8; 8] = b"CDRGMF02";
+const MAGIC: &[u8; 8] = b"CDRGMF03";
 
 fn config() -> impl bincode::config::Config {
     bincode::config::standard()
@@ -87,6 +87,13 @@ pub struct FileState {
     pub modified_nanos: u128,
 }
 
+/// State needed to replay ripgrep's buffer growth in path order.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReaderProfile {
+    pub growth: u8,
+    pub late_nul: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Document {
     pub path: PathBuf,
@@ -94,6 +101,7 @@ pub struct Document {
     pub modified_nanos: u128,
     pub active: bool,
     pub searchable: bool,
+    pub reader: ReaderProfile,
     pub segment_id: u64,
 }
 

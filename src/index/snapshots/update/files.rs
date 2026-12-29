@@ -30,6 +30,7 @@ pub(super) fn register(
                 modified_nanos: source.modified_nanos,
                 active: false,
                 searchable: false,
+                reader: Default::default(),
                 segment_id: 0,
             });
         }

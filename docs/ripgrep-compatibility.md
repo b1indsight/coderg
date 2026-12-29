@@ -43,6 +43,15 @@ lines and exit status for ordinary searches, file lists, counts and match
 limits. Use a directory target for these cases because ripgrep treats
 explicit file arguments differently during binary detection.
 
+The long-line test uses `rg --sort path` to fix traversal order. A line of
+65,536 bytes before LF grows the 64 KiB reader to 192 KiB. If the next file
+starts with `needle` followed by LF and contains a NUL at offset 70,000,
+the larger read discards the match. Stopping at an earlier match with
+`-l` or `-m1` can prevent that growth. coderg uses this order for binary
+detection within the requested subtree, including visible files skipped
+by the query index. Default parallel ripgrep can assign the files to
+different workers, so its output can vary.
+
 ## Regex corner cases
 
 The [synthetic cases](../tests/fixtures/regex_cases.rs) run separately from the

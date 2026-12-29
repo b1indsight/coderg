@@ -41,6 +41,7 @@ pub struct View {
     source_offset: usize,
     source_count: usize,
     documents: Vec<DocumentSlot>,
+    pub long_line_ids: Vec<u32>,
 }
 
 struct Cursor<'a> {
@@ -119,13 +120,19 @@ impl View {
             cursor.path()?;
             cursor.take(24)?; // length and mtime; no FileState allocation
         }
-        let count = cursor.count(42)?;
+        let count = cursor.count(44)?;
         let mut documents = Vec::with_capacity(count);
-        for _ in 0..count {
+        let mut long_line_ids = Vec::new();
+        for id in 0..count {
             let path = cursor.path()?;
-            let tail = cursor.take(34)?.start;
-            if bytes[tail + 24] > 1 || bytes[tail + 25] > 1 {
+            let tail = cursor.take(36)?.start;
+            if bytes[tail + 24] > 1 || bytes[tail + 25] > 1 || bytes[tail + 27] > 1 {
                 bail!("invalid document flags");
+            }
+            // Collect these during the layout scan to avoid walking the
+            // entire manifest again when a binary candidate needs them.
+            if bytes[tail + 24] != 0 && bytes[tail + 25] != 0 && bytes[tail + 26] != 0 {
+                long_line_ids.push(id as u32);
             }
             documents.push(DocumentSlot { path, tail });
         }
@@ -156,6 +163,7 @@ impl View {
                 source_offset,
                 source_count,
                 documents,
+                long_line_ids,
             },
         ))
     }
@@ -211,8 +219,20 @@ impl View {
         Ok(match segment {
             None => true,
             Some(id) => {
-                id == u64::from_le_bytes(self.bytes[slot.tail + 26..slot.tail + 34].try_into()?)
+                id == u64::from_le_bytes(self.bytes[slot.tail + 28..slot.tail + 36].try_into()?)
             }
+        })
+    }
+
+    pub fn reader_profile(&self, id: u32) -> Result<ReaderProfile> {
+        let tail = self
+            .documents
+            .get(id as usize)
+            .context("invalid document ID")?
+            .tail;
+        Ok(ReaderProfile {
+            growth: self.bytes[tail + 26],
+            late_nul: self.bytes[tail + 27] != 0,
         })
     }
 

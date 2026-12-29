@@ -46,6 +46,7 @@ impl Update<'_> {
                 active.len = source.len;
                 active.modified_nanos = source.modified_nanos;
                 active.searchable = document.searchable;
+                active.reader = document.reader;
                 active.segment_id = document.segment_id;
                 if !old_states
                     .get(source.path.as_path())

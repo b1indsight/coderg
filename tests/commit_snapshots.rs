@@ -759,3 +759,22 @@ fn utf16_and_binary_versions_use_the_same_decoding_in_git_and_workspace() {
     git(root, &["checkout", "--detach", &base]);
     matches(root, "committed_token", &["source.txt"]);
 }
+
+#[test]
+fn git_overlay_and_undo_restore_reader_growth() {
+    let temp = repository();
+    let root = temp.path();
+    fs::write(root.join("a"), vec![b'x'; 65_536]).unwrap();
+    let mut late = b"needle\n".to_vec();
+    late.resize(70_000, b'x');
+    late.push(0);
+    fs::write(root.join("b"), late).unwrap();
+    commit(root);
+    fs::write(root.join("a"), "short\n").unwrap();
+    matches(root, "needle", &["b"]);
+    git(root, &["restore", "a"]);
+    matches(root, "needle", &[]);
+    fs::write(root.join("a"), "needle\n".to_owned() + &"x".repeat(100_000)).unwrap();
+    matches(root, "needle", &["a", "b"]);
+    assert_eq!(run(root, &["search", "needle"]).stdout, b"a:1:needle\n");
+}

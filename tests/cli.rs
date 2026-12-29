@@ -473,3 +473,34 @@ fn nul_after_initial_buffer_preserves_prior_lines_and_stops_later_matches() {
         Some(1)
     );
 }
+
+#[test]
+fn only_visible_preceding_long_lines_affect_binary_detection() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let sub = root.join("sub");
+    fs::create_dir(&sub).unwrap();
+    let mut data = b"needle\n".to_vec();
+    data.resize(70_000, b'x');
+    data.push(0);
+    fs::write(sub.join("late"), data).unwrap();
+    let long = vec![b'x'; 65_536];
+    fs::write(root.join(".hidden"), &long).unwrap();
+    fs::write(root.join("z"), &long).unwrap();
+    let search = ["search", "-Fl", "needle"];
+    assert_eq!(coderg(root, &search).stdout, b"sub/late\n");
+    let hidden = coderg(root, &["search", "--hidden", "-Fl", "needle"]);
+    assert_eq!(hidden.status.code(), Some(1));
+    assert!(hidden.stdout.is_empty());
+
+    // Added last, but visited first in path order even though postings
+    // exclude it from the candidates for "needle".
+    fs::write(root.join("a"), &long).unwrap();
+    assert_eq!(coderg(root, &search).status.code(), Some(1));
+    assert_eq!(
+        coderg(&sub, &["search", "--no-refresh", "-Fl", "needle"]).stdout,
+        b"late\n"
+    );
+    fs::write(root.join("a"), &long[..65_535]).unwrap();
+    assert_eq!(coderg(root, &search).stdout, b"sub/late\n");
+}

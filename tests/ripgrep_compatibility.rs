@@ -333,3 +333,31 @@ fn matches_live_ripgrep_on_mixed_encodings_and_binary_prefixes() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires ripgrep"]
+fn matches_sorted_ripgrep_after_long_lines_and_early_stops() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("tree");
+    let index = temp.path().join("index");
+    fs::create_dir(&root)?;
+    let mut late = b"needle\n".to_vec();
+    late.resize(70_000, b'x');
+    late.push(0);
+    fs::write(root.join("b"), late)?;
+    for (start, len) in [("", 65_535), ("", 65_536), ("needle\n", 100_000)] {
+        fs::write(root.join("a"), format!("{start}{}\n", "x".repeat(len)))?;
+        for flags in [&[][..], &["-l"], &["-c"], &["-m1"], &["-m1", "-c"]] {
+            let target = Path::new(".");
+            let expected = search(
+                ripgrep().arg("--sort=path").args(flags),
+                &root,
+                "needle",
+                target,
+            )?;
+            let actual = search(coderg(&index).args(flags), &root, "needle", target)?;
+            assert_eq!(actual, expected, "{start:?} {len} {flags:?}");
+        }
+    }
+    Ok(())
+}

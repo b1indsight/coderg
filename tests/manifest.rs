@@ -8,7 +8,7 @@ fn fixture() -> format::Manifest {
     format::Manifest {
         registry: None,
         publication: None,
-        version: 10,
+        version: 11,
         root: "/repo".into(),
         generation: 8,
         git_repository: true,
@@ -25,6 +25,10 @@ fn fixture() -> format::Manifest {
             modified_nanos: u128::MAX,
             active: true,
             searchable: false,
+            reader: format::ReaderProfile {
+                growth: 2,
+                late_nul: true,
+            },
             segment_id: 7,
         }],
         segments: vec![format::SegmentMeta {
@@ -40,7 +44,7 @@ fn fixture() -> format::Manifest {
 fn binary_preserves_all_fields_and_rejects_json() {
     let mut value = fixture();
     let bytes = format::encode(&value).unwrap();
-    assert_eq!(&bytes[..8], b"CDRGMF02");
+    assert_eq!(&bytes[..8], b"CDRGMF03");
     value.publication = format::publication(&bytes);
     assert_eq!(format::decode(&bytes).unwrap(), value);
     assert!(format::decode(&serde_json::to_vec(&value).unwrap()).is_err());
@@ -79,6 +83,8 @@ fn mapped_query_view_preserves_plain_and_git_semantics_without_owned_records() {
         changed[0].modified_nanos -= 1;
         assert!(!view.same_source(&changed).unwrap());
         assert_eq!(view.document_path(0).unwrap(), value.documents[0].path);
+        assert_eq!(view.reader_profile(0).unwrap(), value.documents[0].reader);
+        assert_eq!(view.long_line_ids, vec![0]);
         assert_eq!(view.active_document_ids(), vec![0]);
         assert!(view.is_live(0, Some(7)).unwrap());
         assert!(!view.is_live(0, Some(8)).unwrap());
@@ -146,7 +152,7 @@ fn cache_manifest_identity_is_verified_and_not_trusted_from_json() {
         digest: [9; 20],
     });
     let bytes = format::encode(&value).unwrap();
-    assert_eq!(&bytes[..8], b"CDRGMF02");
+    assert_eq!(&bytes[..8], b"CDRGMF03");
     let loaded = format::decode(&bytes).unwrap();
     assert_eq!(loaded.publication, format::publication(&bytes));
     value.publication = loaded.publication;
@@ -199,8 +205,8 @@ fn run(root: &Path, args: &[&str]) -> std::process::Output {
 
 #[test]
 fn incompatible_gram_versions_require_rebuild_before_searching() {
-    for incompatible in [4, 5, 6, 7, 8, 9, 11] {
-        check_version_rebuild(10, incompatible);
+    for incompatible in [4, 5, 6, 7, 8, 9, 10, 12] {
+        check_version_rebuild(11, incompatible);
     }
 }
 
