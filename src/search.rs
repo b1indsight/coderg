@@ -124,7 +124,7 @@ pub fn run(
         let speculative = None;
         if speculative.is_none() {
             let outcome = index::refresh(&mut disk_index, requested_index_dir, budget)?;
-            install_refresh(&mut disk_index, &root, requested_index_dir, outcome)?;
+            report_refresh(outcome);
         }
         #[cfg(target_os = "macos")]
         if let Some(replay) = replay {
@@ -137,23 +137,14 @@ pub fn run(
     print_results(&disk_index, search(&disk_index)?, options, prefix)
 }
 
-fn install_refresh(
-    disk_index: &mut index::DiskIndex,
-    path: &Path,
-    requested_index_dir: Option<&Path>,
-    outcome: index::RefreshOutcome,
-) -> Result<()> {
+fn report_refresh(outcome: index::RefreshOutcome) {
     match outcome {
         index::RefreshOutcome::Unchanged => {}
         index::RefreshOutcome::Rebuilt => {
             eprintln!("coderg: rebuilt index after incremental segments reached 8 MiB");
-            *disk_index = index::load_for_search(path, requested_index_dir)?;
         }
-        index::RefreshOutcome::CommitAdvanced { loaded } => {
+        index::RefreshOutcome::CommitAdvanced => {
             eprintln!("coderg: advanced index to the current Git tree");
-            if !loaded {
-                *disk_index = index::load_for_search(path, requested_index_dir)?;
-            }
         }
         index::RefreshOutcome::Incremental {
             changed,
@@ -175,7 +166,6 @@ fn install_refresh(
                     compaction.output_bytes
                 );
             }
-            *disk_index = index::load_for_search(path, requested_index_dir)?;
         }
         index::RefreshOutcome::Snapshot {
             changed,
@@ -192,11 +182,8 @@ fn install_refresh(
                     compaction.inputs.len()
                 );
             }
-            // Snapshot refresh installs the verified manifest and mmaps
-            // before releasing its writer lock.
         }
     }
-    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -209,7 +196,6 @@ fn reconcile(
     matcher: &Matcher<'_>,
     options: &Options,
 ) -> Result<Option<Vec<FileResult>>> {
-    let root = index.manifest.root.clone();
     let mut kept = std::collections::HashMap::new();
     if !paths.is_empty() {
         for result in results.drain(..) {
@@ -222,7 +208,7 @@ fn reconcile(
     let Some(outcome) = index::events::refresh_paths(index, directory, paths, budget)? else {
         return Ok(None);
     };
-    install_refresh(index, &root, Some(directory), outcome)?;
+    report_refresh(outcome);
     if paths.is_empty() {
         return Ok(Some(results));
     }

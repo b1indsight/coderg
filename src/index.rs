@@ -97,11 +97,10 @@ pub struct Stats {
     pub maintenance_due: bool,
 }
 
+/// Describes the completed refresh for search diagnostics.
 pub enum RefreshOutcome {
     Unchanged,
-    CommitAdvanced {
-        loaded: bool,
-    },
+    CommitAdvanced,
     Rebuilt,
     Incremental {
         changed: usize,
@@ -263,6 +262,7 @@ fn rebuild(
     })
 }
 
+/// Refresh the worktree and leave `index` ready to query without reopening it.
 pub fn refresh(
     index: &mut DiskIndex,
     requested_index_dir: Option<&Path>,
@@ -281,19 +281,20 @@ pub fn refresh(
     // Only writers lock. If the published snapshot has not changed, the first
     // scan is still relative to the correct indexed state. Like any worktree
     // scan, it does not freeze source edits made after that scan.
-    let _writer = writer_lock(&index_dir)?;
+    let writer = writer_lock(&index_dir)?;
     if !same_publication(&index_dir, &index.manifest)? {
         *index = load(&root, requested_index_dir)?;
         identity = git_state::identity(&root)?;
         current_state = collect_files(&root, &index_dir, Some(index.source_len()))?;
     }
-    publish_refresh(index, &index_dir, current_state, identity, budget)
+    publish_refresh(index, &index_dir, writer, current_state, identity, budget)
 }
 
-// Both full walks and event-based refreshes publish under the writer lock.
+/// Publish under the caller's lock, then install the view for either refresh path.
 fn publish_refresh(
     index: &mut DiskIndex,
     index_dir: &Path,
+    writer: File,
     current_state: Vec<FileState>,
     identity: Option<git_state::GitIdentity>,
     budget: MemoryBudget,
@@ -302,9 +303,10 @@ fn publish_refresh(
         .as_ref()
         .is_some_and(|identity| identity.tree.is_some())
     {
+        // Snapshots install their verified segments while still holding the lock.
         return snapshots::refresh(index, index_dir, current_state, identity, budget);
     }
-    if current_state == index.manifest.source_state {
+    let outcome = if current_state == index.manifest.source_state {
         if same_identity(&index.manifest, &identity) {
             return Ok(RefreshOutcome::Unchanged);
         }
@@ -316,11 +318,17 @@ fn publish_refresh(
             &manifest,
             !compaction::small_base(index_dir, &manifest)?,
         )?;
-        return Ok(RefreshOutcome::CommitAdvanced { loaded: false });
-    }
-    // Always compare with the complete indexed worktree, including dirty
-    // content. Git status against the new HEAD cannot describe that diff.
-    write_incremental(index, index_dir, current_state, identity, budget)
+        RefreshOutcome::CommitAdvanced
+    } else {
+        // Git status against the new HEAD cannot describe changes to dirty content.
+        write_incremental(index, index_dir, current_state, identity, budget)?
+    };
+
+    // Ordinary updates only publish to disk. A newer complete publication is
+    // also safe to read, so don't block other writers while mapping it.
+    drop(writer);
+    *index = load_for_search(&index.manifest.root, Some(index_dir))?;
+    Ok(outcome)
 }
 
 fn same_publication(directory: &Path, loaded: &Manifest) -> Result<bool> {
@@ -1185,6 +1193,28 @@ mod tests {
             .unwrap()
             .is_empty()
         );
+    }
+
+    #[test]
+    fn refresh_updates_the_open_index_after_a_rename() -> Result<()> {
+        // Reopening here would hide a stale view after a non-Git delta is published.
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let budget = "16".parse().unwrap();
+        fs::write(root.join("old.txt"), "red")?;
+        build(root, None, budget)?;
+        let mut index = load_for_search(root, None)?;
+        fs::rename(root.join("old.txt"), root.join("new.txt"))?;
+
+        refresh(&mut index, None, budget)?;
+        let ids = index.postings(ngram::best_hash(b"red").unwrap())?;
+        assert_eq!(ids.len(), 1);
+        assert_eq!(index.document_path(ids[0])?, Path::new("new.txt"));
+        assert!(matches!(
+            refresh(&mut index, None, budget)?,
+            RefreshOutcome::Unchanged
+        ));
+        Ok(())
     }
 
     #[test]
