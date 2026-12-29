@@ -257,7 +257,7 @@ pub(super) fn refresh(
         .collect();
     index.manifest = manifest;
     if changed == 0 && indexed == 0 {
-        return Ok(RefreshOutcome::CommitAdvanced { loaded: true });
+        return Ok(RefreshOutcome::CommitAdvanced);
     }
     Ok(RefreshOutcome::Snapshot {
         changed,

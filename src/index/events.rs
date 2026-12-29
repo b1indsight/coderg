@@ -142,8 +142,8 @@ impl Replay {
     }
 }
 
-/// Reuse the ignore walker, pruning unrelated directories. A missing name
-/// removes the old state (deleted, renamed away, or no longer searchable).
+/// Apply replayed paths and leave the index ready to query. `None` means
+/// the replay no longer describes this index and a full refresh is needed.
 pub(crate) fn refresh_paths(
     index: &mut DiskIndex,
     directory: &Path,
@@ -167,15 +167,16 @@ pub(crate) fn refresh_paths(
     })?;
     index.materialize()?;
     let mut current = index.manifest.source_state.clone();
+    // A missing name was deleted, renamed away, or excluded by ignore rules.
     current.retain(|s| !paths.contains(&s.path));
     current.extend(changed);
     current.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     if current == index.manifest.source_state {
         return Ok(Some(RefreshOutcome::Unchanged));
     }
-    let _writer = writer_lock(directory)?;
+    let writer = writer_lock(directory)?;
     if !same_publication(directory, &index.manifest)? {
         return Ok(None);
     }
-    publish_refresh(index, directory, current, identity, budget).map(Some)
+    publish_refresh(index, directory, writer, current, identity, budget).map(Some)
 }
