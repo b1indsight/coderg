@@ -1,6 +1,7 @@
 # Manifest 二进制格式
 
-当前索引版本为 v9。Git 和普通目录都使用 `manifest.bin`，由 8 字节格式头
+当前索引版本为 v10。索引和搜索都根据 BOM 解码 UTF-16，保留二进制检测前可能匹配的内容。
+Git 和普通目录都使用 `manifest.bin`，由 8 字节格式头
 `CDRGMF02`、20 字节 payload 校验和及 bincode 2 小端定长 payload 组成。
 校验和同时标识本次发布。Git 快照另含文档注册表身份。
 [manifest.rs](../src/manifest.rs) 定义字段顺序，修改字段顺序或类型时必须升级格式头。
@@ -14,7 +15,7 @@
 段只支持 `CODERGL5` lookup 和 `CODERGP6` postings。
 详见[段编码](implemented-optimizations.md#41-排序分块和压缩)。
 
-旧索引需要重建。普通搜索在加载失败时尝试从源码重建，`--no-refresh` 会报错。
+其他版本的索引需要重建。普通搜索在加载失败时尝试从源码重建，`--no-refresh` 会报错。
 也可以运行 `coderg index` 主动重建。程序不再读取或迁移 `manifest.json`。
 加载后读取 postings 时遇到错误仍可能需要手动重建。
 

@@ -22,7 +22,7 @@ history.
 
 ## Reusing the active tree
 
-The `snapshots/state.bin` file (cache version 8) records the committed version of each document
+The `snapshots/state.bin` file (cache version 9) records the committed version of each document
 covered by O, including deletions. A missing committed version marks a
 worktree-only addition. It also records metadata for committed segments that
 are entirely hidden by O. Applying these entries to the previous manifest
@@ -32,7 +32,7 @@ works for edits, discards and new commits based on the active tree.
 The undo data is bound to the published manifest. Explicit compaction can
 change segment IDs, so it invalidates this data. The next refresh resolves
 the chain once and regenerates the entries. An incompatible cache starts a new
-epoch on the next update. Indexes predating v9 require a rebuild.
+epoch on the next update. Indexes with a version other than v10 require a rebuild.
 
 ## Content identity and publication
 

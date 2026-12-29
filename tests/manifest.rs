@@ -8,7 +8,7 @@ fn fixture() -> format::Manifest {
     format::Manifest {
         registry: None,
         publication: None,
-        version: 9,
+        version: 10,
         root: "/repo".into(),
         generation: 8,
         git_repository: true,
@@ -199,8 +199,8 @@ fn run(root: &Path, args: &[&str]) -> std::process::Output {
 
 #[test]
 fn incompatible_gram_versions_require_rebuild_before_searching() {
-    for incompatible in [4, 5, 6, 7, 8, 10] {
-        check_version_rebuild(9, incompatible);
+    for incompatible in [4, 5, 6, 7, 8, 9, 11] {
+        check_version_rebuild(10, incompatible);
     }
 }
 

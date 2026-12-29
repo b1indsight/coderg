@@ -2,6 +2,7 @@ mod build;
 mod compaction;
 mod git_state;
 mod index;
+mod input;
 mod manifest;
 mod ngram;
 mod query;

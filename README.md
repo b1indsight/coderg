@@ -23,8 +23,8 @@ letter pairs rank higher, with deterministic hash tie-breaking. See the
 [weighting rules](docs/letter-frequency-weights.md) and
 [index size comparison](docs/sparse-key-count.md#separator-weights).
 
-Index v9 preserves case. Search automatically rebuilds indexes from earlier
-versions, including experimental v8 indexes, unless
+Index v10 preserves case and indexes BOM-marked UTF-16 as UTF-8. Search
+automatically rebuilds indexes from other versions unless
 `--no-refresh` is set, in which case it rejects them. The [Chromium comparison](docs/chromium-ascii-folding.md)
 shows how folding ASCII case affected candidate counts and search latency.
 
@@ -78,8 +78,17 @@ Search now skips dotfiles and dot directories beneath the requested directory
 by default. Pass `--hidden` to restore the previous behavior without rebuilding.
 An explicitly selected hidden directory is itself searchable. The index retains
 hidden sources and respects `.gitignore`, `.ignore` and global Git ignore rules.
-It excludes `.git`, `.coderg-index`, ignored files, symlinks and files whose
-first 8 KiB contain NUL bytes.
+It excludes `.git`, `.coderg-index`, ignored files and symlinks.
+
+Indexing and search strip a leading UTF-8 BOM and decode BOM-marked UTF-16LE
+and UTF-16BE. Other bytes pass through unchanged, including invalid UTF-8 in
+matching lines. The index can retain candidate grams from a binary file's
+prefix. During search, a NUL in decoded input stops the reader and discards
+the current buffer. Matches from earlier buffers can still appear with a
+binary-file warning. Count mode suppresses the file if it detects a NUL.
+A file-list match or a reached match limit can stop reading before detection.
+Each file starts with a 64 KiB read buffer. Long lines can grow the buffer
+for that file only, so the order of other files cannot affect its matches.
 
 Index construction uses a **256 MiB working-buffer budget** by default, including
 automatic rebuilds and incremental updates. Set `--build-memory-mib 256` on

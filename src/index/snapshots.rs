@@ -7,7 +7,7 @@ use git2::{ObjectType, Oid, Repository};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 type BlobId = [u8; 20];
-const CACHE_VERSION: u32 = 8;
+const CACHE_VERSION: u32 = 9;
 const TRIGGER: u64 = 100;
 const REDUCTION: u64 = 30;
 const PROMOTION: u64 = 70;

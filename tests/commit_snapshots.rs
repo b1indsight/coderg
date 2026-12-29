@@ -737,3 +737,25 @@ fn rolled_base_releases_old_files_and_rebuilds_retired_commits() {
     assert!(matches(root, "child", &["child"]).contains("0 extracted"));
     assert!(manifest(root).segments.contains(&rolled[0]));
 }
+
+#[test]
+fn utf16_and_binary_versions_use_the_same_decoding_in_git_and_workspace() {
+    let dir = repository();
+    let root = dir.path();
+    let file = root.join("source.txt");
+    let encoded: Vec<_> = "\u{feff}committed_token"
+        .encode_utf16()
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    fs::write(&file, encoded).unwrap();
+    let base = commit(root);
+    fs::write(&file, b"\0committed_token").unwrap();
+    matches(root, "committed_token", &[]);
+    git(root, &["restore", "source.txt"]);
+    matches(root, "committed_token", &["source.txt"]);
+    fs::write(&file, b"\0changed_token").unwrap();
+    commit(root);
+    matches(root, "changed_token", &[]);
+    git(root, &["checkout", "--detach", &base]);
+    matches(root, "committed_token", &["source.txt"]);
+}

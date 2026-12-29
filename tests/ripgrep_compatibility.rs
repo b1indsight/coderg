@@ -297,3 +297,39 @@ fn replay(mut snapshot: Option<Snapshot>) -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "requires ripgrep"]
+fn matches_live_ripgrep_on_mixed_encodings_and_binary_prefixes() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("tree");
+    let index = temp.path().join("index");
+    fs::create_dir(&root)?;
+    let text = "\u{feff}needle\r\n\n🎯 needle";
+    let units = text.encode_utf16();
+    fs::write(
+        root.join("le"),
+        units.clone().flat_map(u16::to_le_bytes).collect::<Vec<_>>(),
+    )?;
+    fs::write(
+        root.join("be"),
+        units.flat_map(u16::to_be_bytes).collect::<Vec<_>>(),
+    )?;
+    fs::write(root.join("raw"), b"\xef\xbb\xbfneedle\xff\n")?;
+    fs::write(root.join("early"), b"\n\x12\x04\0needle")?;
+    fs::write(root.join("same-fill"), b"needle\n\0")?;
+    let mut late = b"needle\n".to_vec();
+    late.resize(70_000, b'x');
+    late.extend_from_slice(b"\0needle");
+    fs::write(root.join("late"), late)?;
+
+    for pattern in ["needle", "^needle", "^$", "🎯"] {
+        for flags in [&[][..], &["-l"], &["-c"], &["-m1"], &["-m1", "-c"]] {
+            let target = Path::new(".");
+            let expected = search(ripgrep().args(flags), &root, pattern, target)?;
+            let actual = search(coderg(&index).args(flags), &root, pattern, target)?;
+            assert_eq!(actual, expected, "{pattern} {flags:?}");
+        }
+    }
+    Ok(())
+}
