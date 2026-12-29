@@ -4,43 +4,6 @@ use std::io::{self, Read};
 use encoding_rs_io::DecodeReaderBytesBuilder;
 use memchr::{memchr, memrchr};
 
-pub const INITIAL: usize = 64 * 1024;
-
-pub fn capacity(growth: u8) -> usize {
-    INITIAL.saturating_mul(3usize.saturating_pow(growth.into()))
-}
-
-// Index chunks overlap. Observe only fresh, decoded bytes so a line crossing
-// a chunk boundary contributes exactly once to the reader's high-water mark.
-#[derive(Default)]
-pub struct ProfileBuilder {
-    pub reader: crate::manifest::ReaderProfile,
-    offset: usize,
-    line_len: usize,
-}
-
-impl ProfileBuilder {
-    pub fn observe(&mut self, bytes: &[u8]) -> Option<usize> {
-        let nul = memchr(0, bytes);
-        let prefix = &bytes[..nul.unwrap_or(bytes.len())];
-        self.offset += prefix.len();
-        self.reader.late_nul = nul.is_some() && self.offset >= INITIAL;
-
-        // A chunk is smaller than the initial buffer. Only the first line
-        // can extend a long run from an earlier chunk.
-        const { assert!(crate::build::CHUNK_BYTES < INITIAL) }
-        debug_assert!(prefix.len() <= crate::build::CHUNK_BYTES);
-        self.line_len += memchr(b'\n', prefix).unwrap_or(prefix.len());
-        if self.line_len >= capacity(self.reader.growth) {
-            self.reader.growth += 1;
-        }
-        if let Some(last) = memrchr(b'\n', prefix) {
-            self.line_len = prefix.len() - last - 1;
-        }
-        nul
-    }
-}
-
 pub fn decode(reader: impl Read) -> impl Read {
     DecodeReaderBytesBuilder::new()
         .utf8_passthru(true)
@@ -57,9 +20,9 @@ pub fn visit_lines(
     mut visit: impl FnMut(&[u8]) -> bool,
 ) -> io::Result<Option<usize>> {
     let mut reader = decode(reader);
-    if buffer.is_empty() {
-        buffer.resize(INITIAL, 0);
-    }
+    // Reuse the allocation, but keep an earlier file's long lines from
+    // changing which matches fall into this file's NUL-containing read.
+    buffer.resize(64 * 1024, 0);
     let mut offset = 0;
     let mut used = 0;
     loop {
@@ -92,5 +55,30 @@ pub fn visit_lines(
         offset += end;
         buffer.copy_within(end..used + count, 0);
         used = used + count - end;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reusing_a_grown_buffer_preserves_matches_before_a_late_nul() {
+        let mut buffer = Vec::new();
+        let long = vec![b'x'; 65_536];
+        visit_lines(long.as_slice(), &mut buffer, |_| true).unwrap();
+        assert!(buffer.len() > long.len());
+
+        let mut data = b"needle\n".to_vec();
+        data.resize(70_000, b'x');
+        data.push(0);
+        let mut seen = Vec::new();
+        let nul = visit_lines(data.as_slice(), &mut buffer, |lines| {
+            seen.extend_from_slice(lines);
+            true
+        })
+        .unwrap();
+        assert_eq!(nul, Some(70_000));
+        assert_eq!(seen, b"needle\n");
     }
 }

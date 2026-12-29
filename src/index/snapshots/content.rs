@@ -93,7 +93,7 @@ pub(super) fn extract(
     let workers = budget.workers(sources.len());
     let mut postings =
         PostingsBuilder::new(directory, budget.record_bytes(workers) - contents.reserved);
-    let mut profiles = vec![None; sources.len()];
+    let mut searchable = vec![false; sources.len()];
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| -> Result<()> {
         let (sender, receiver) = mpsc::sync_channel(workers);
@@ -108,9 +108,9 @@ pub(super) fn extract(
                         break;
                     };
                     let result = (|| -> Result<()> {
-                        let emit = |grams, reader| {
+                        let emit = |grams| {
                             sender
-                                .send(Ok((position, grams, reader)))
+                                .send(Ok((position, grams)))
                                 .map_err(|_| anyhow::anyhow!("snapshot build cancelled"))
                         };
                         if let Some(oid) = source.blob {
@@ -145,20 +145,19 @@ pub(super) fn extract(
         }
         drop(sender);
         for message in receiver {
-            let (position, grams, reader) = message?;
-            profiles[position] = Some(reader);
+            let (position, grams) = message?;
+            searchable[position] = true;
             postings.extend(sources[position].id, &grams)?;
         }
         Ok(())
     })?;
     let files = sources
         .iter()
-        .zip(profiles)
-        .map(|(source, profile)| IndexedFile {
+        .zip(searchable)
+        .map(|(source, searchable)| IndexedFile {
             id: source.id,
             state: source.state.clone(),
-            searchable: profile.is_some(),
-            reader: profile.unwrap_or_default(),
+            searchable,
         })
         .collect();
     let segment = postings.write_with_durability(next_segment_id(directory), durable)?;
@@ -172,7 +171,6 @@ pub(super) fn document(file: IndexedFile, segment_id: u64) -> Document {
         modified_nanos: file.state.modified_nanos,
         active: true,
         searchable: file.searchable,
-        reader: file.reader,
         segment_id,
     }
 }

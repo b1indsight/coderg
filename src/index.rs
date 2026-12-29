@@ -1,5 +1,4 @@
 use std::{
-    borrow::Cow,
     collections::{HashMap, HashSet},
     fs::{self, File},
     io::{BufWriter, Read, Write},
@@ -31,7 +30,7 @@ pub(crate) mod events;
 
 mod snapshots;
 
-const VERSION: u32 = 11;
+const VERSION: u32 = 10;
 // Small snapshots do not amortize the parallel walker's worker startup and
 // shutdown costs. This hint only selects how to walk; every file is checked.
 const MAX_SERIAL_WALK_FILES: usize = 512;
@@ -126,7 +125,6 @@ struct IndexedFile {
     id: u32,
     state: FileState,
     searchable: bool,
-    reader: manifest::ReaderProfile,
 }
 
 pub fn resolve_root(path: &Path) -> Result<PathBuf> {
@@ -244,7 +242,6 @@ fn rebuild(
             modified_nanos: file.state.modified_nanos,
             active: true,
             searchable: file.searchable,
-            reader: file.reader,
             segment_id,
         })
         .collect();
@@ -450,7 +447,6 @@ fn write_incremental(
                     modified_nanos: state.modified_nanos,
                     active: true,
                     searchable: false,
-                    reader: Default::default(),
                     segment_id: 0,
                 });
                 active_by_path.insert(state.path.clone(), id);
@@ -470,7 +466,6 @@ fn write_incremental(
         document.modified_nanos = file.state.modified_nanos;
         document.active = true;
         document.searchable = file.searchable;
-        document.reader = file.reader;
         document.segment_id = segment_id;
     }
     manifest.generation += 1;
@@ -524,7 +519,7 @@ where
     if files.is_empty() {
         return Ok((Vec::new(), postings));
     }
-    let mut profiles = vec![None; files.len()];
+    let mut searchable = vec![false; files.len()];
     let next_file = AtomicUsize::new(0);
     std::thread::scope(|scope| -> Result<()> {
         let (sender, receiver) = mpsc::sync_channel(workers);
@@ -541,9 +536,9 @@ where
                         break;
                     };
                     let path = root.join(&state.path);
-                    let result = hash_file_chunks(&path, |hashes, reader| {
+                    let result = hash_file_chunks(&path, |hashes| {
                         sender
-                            .send(Ok((position, hashes, reader)))
+                            .send(Ok((position, hashes)))
                             .map_err(|_| anyhow::anyhow!("index build cancelled"))
                     });
                     if let Err(error) = result {
@@ -555,20 +550,19 @@ where
         }
         drop(sender);
         for batch in receiver {
-            let (position, hashes, reader) = batch?;
-            profiles[position] = Some(reader);
+            let (position, hashes) = batch?;
+            searchable[position] = true;
             postings.extend(files[position].0, &hashes)?;
         }
         Ok(())
     })?;
     let indexed = files
         .into_iter()
-        .zip(profiles)
-        .map(|((id, state), profile)| IndexedFile {
+        .zip(searchable)
+        .map(|((id, state), searchable)| IndexedFile {
             id,
             state,
-            searchable: profile.is_some(),
-            reader: profile.unwrap_or_default(),
+            searchable,
         })
         .collect();
     Ok((indexed, postings))
@@ -576,7 +570,7 @@ where
 
 fn hash_file_chunks(
     path: &Path,
-    mut emit: impl FnMut(Vec<ngram::GramHash>, manifest::ReaderProfile) -> Result<()>,
+    mut emit: impl FnMut(Vec<ngram::GramHash>) -> Result<()>,
 ) -> Result<()> {
     let file = File::open(path).with_context(|| format!("cannot read {}", path.display()))?;
     hash_reader_chunks(
@@ -588,19 +582,13 @@ fn hash_file_chunks(
 
 fn hash_reader_chunks(
     file: impl Read,
-    mut emit: impl FnMut(Vec<ngram::GramHash>, manifest::ReaderProfile) -> Result<()>,
+    mut emit: impl FnMut(Vec<ngram::GramHash>) -> Result<()>,
 ) -> Result<()> {
-    read_chunks(file, |bytes, reader| {
-        emit(ngram::hashes_for_chunk(bytes), reader)
-    })
+    read_chunks(file, |bytes| emit(ngram::hashes_for_chunk(bytes)))
 }
 
-fn read_chunks(
-    file: impl Read,
-    mut emit: impl FnMut(&[u8], manifest::ReaderProfile) -> Result<()>,
-) -> Result<()> {
+fn read_chunks(file: impl Read, mut emit: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
     let mut file = crate::input::decode(file);
-    let mut profile = crate::input::ProfileBuilder::default();
     let mut bytes = [0; CHUNK_BYTES];
     let mut retained = 0;
     loop {
@@ -609,7 +597,7 @@ fn read_chunks(
             match file.read(&mut bytes[len..]) {
                 Ok(0) => break,
                 Ok(count) => {
-                    if let Some(nul) = profile.observe(&bytes[len..len + count]) {
+                    if let Some(nul) = memchr::memchr(0, &bytes[len..len + count]) {
                         // The first search fill covers at least the first index
                         // chunk. Only earlier reads (e.g. the BOM probe) can
                         // have yielded lines there. Later chunks overlap and
@@ -617,10 +605,7 @@ fn read_chunks(
                         // up to the NUL to avoid dropping candidate grams.
                         let end = if retained == 0 { len } else { len + nul };
                         if let Some(last) = memchr::memrchr(b'\n', &bytes[..end]) {
-                            emit(&bytes[..=last], profile.reader)?;
-                        } else if retained != 0 {
-                            // The NUL may be in a final partial line after a full chunk.
-                            emit(&[], profile.reader)?;
+                            emit(&bytes[..=last])?;
                         }
                         return Ok(());
                     }
@@ -635,7 +620,7 @@ fn read_chunks(
         if retained > 0 && len == retained {
             break;
         }
-        emit(&bytes[..len], profile.reader)?;
+        emit(&bytes[..len])?;
         if len < bytes.len() {
             break;
         }
@@ -866,30 +851,6 @@ impl DiskIndex {
             current.sort_unstable();
         }
         Ok(current)
-    }
-
-    pub fn reader_profile(&self, id: u32) -> Result<manifest::ReaderProfile> {
-        if let Some(view) = &self.mapped {
-            return view.reader_profile(id);
-        }
-        self.manifest
-            .documents
-            .get(id as usize)
-            .map(|d| d.reader)
-            .context("invalid document ID")
-    }
-
-    pub fn long_line_ids(&self) -> Cow<'_, [u32]> {
-        if let Some(view) = &self.mapped {
-            return Cow::Borrowed(&view.long_line_ids);
-        }
-        self.manifest
-            .documents
-            .iter()
-            .enumerate()
-            .filter(|(_, d)| d.active && d.searchable && d.reader.growth != 0)
-            .map(|(id, _)| id as u32)
-            .collect()
     }
 
     pub fn all_document_ids(&self) -> Vec<u32> {
@@ -1269,7 +1230,7 @@ mod tests {
         let mut lengths = Vec::new();
         lengths.resize_with(usize::try_from(1u64 << 32)?, || AtomicU8::new(u8::MAX));
         files.par_iter().try_for_each(|file| -> Result<()> {
-            read_chunks(File::open(root.join(&file.path))?, |bytes, _| {
+            read_chunks(File::open(root.join(&file.path))?, |bytes| {
                 ngram::for_each_key_length(bytes, |key, len| {
                     let slot = &lengths[key as usize];
                     let len = len as u8;
@@ -1299,31 +1260,6 @@ mod tests {
     }
 
     #[test]
-    fn reader_profile_excludes_chunk_overlap_and_stops_at_the_first_nul() {
-        for (length, growth, late_nul) in [
-            (65_535, 0, false),
-            (65_536, 1, true),
-            (196_607, 1, true),
-            (196_608, 2, true),
-        ] {
-            let mut bytes = vec![b'x'; length];
-            bytes.push(0);
-            bytes.extend(vec![b'x'; 200_000]);
-            let mut profile = None;
-            read_chunks(bytes.as_slice(), |_, reader| {
-                profile = Some(reader);
-                Ok(())
-            })
-            .unwrap();
-            assert_eq!(
-                profile,
-                Some(manifest::ReaderProfile { growth, late_nul }),
-                "NUL at {length}"
-            );
-        }
-    }
-
-    #[test]
     fn chunked_hashes_match_whole_files_including_boundaries() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("source");
@@ -1350,7 +1286,7 @@ mod tests {
             fs::write(&path, &bytes[..len]).unwrap();
             let mut actual = ngram::GramHashSet::default();
             let mut batches = 0;
-            hash_file_chunks(&path, |hashes, _| {
+            hash_file_chunks(&path, |hashes| {
                 actual.extend(hashes);
                 batches += 1;
                 Ok(())
@@ -1368,7 +1304,7 @@ mod tests {
             bytes[nul_position] = 0;
             fs::write(&path, &bytes).unwrap();
             let mut actual = ngram::GramHashSet::default();
-            hash_file_chunks(&path, |hashes, _| {
+            hash_file_chunks(&path, |hashes| {
                 actual.extend(hashes);
                 Ok(())
             })

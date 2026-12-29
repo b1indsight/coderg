@@ -23,8 +23,8 @@ letter pairs rank higher, with deterministic hash tie-breaking. See the
 [weighting rules](docs/letter-frequency-weights.md) and
 [index size comparison](docs/sparse-key-count.md#separator-weights).
 
-Index v11 preserves case and indexes BOM-marked UTF-16 as UTF-8. Search
-automatically rebuilds indexes from earlier versions unless
+Index v10 preserves case and indexes BOM-marked UTF-16 as UTF-8. Search
+automatically rebuilds indexes from other versions unless
 `--no-refresh` is set, in which case it rejects them. The [Chromium comparison](docs/chromium-ascii-folding.md)
 shows how folding ASCII case affected candidate counts and search latency.
 
@@ -87,10 +87,8 @@ prefix. During search, a NUL in decoded input stops the reader and discards
 the current buffer. Matches from earlier buffers can still appear with a
 binary-file warning. Count mode suppresses the file if it detects a NUL.
 A file-list match or a reached match limit can stop reading before detection.
-For binary detection, coderg follows the path order of `rg --sort path`.
-A long line in an earlier file can enlarge the buffer and change which
-matches precede the discarded read. Default parallel rg can visit files
-in a different order.
+Each file starts with a 64 KiB read buffer. Long lines can grow the buffer
+for that file only, so the order of other files cannot affect its matches.
 
 Index construction uses a **256 MiB working-buffer budget** by default, including
 automatic rebuilds and incremental updates. Set `--build-memory-mib 256` on

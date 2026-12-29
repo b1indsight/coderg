@@ -392,7 +392,6 @@ mod tests {
                 modified_nanos: 0,
                 active: true,
                 searchable: true,
-                reader: Default::default(),
                 segment_id: if id < 256 { 2 } else { 1 },
             })
             .collect();
@@ -440,7 +439,6 @@ mod tests {
             modified_nanos: 0,
             active,
             searchable,
-            reader: Default::default(),
             segment_id,
         })
         .collect();
