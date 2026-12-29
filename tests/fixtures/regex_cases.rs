@@ -25,6 +25,8 @@ pub const FILES: &[(&str, &str)] = &[
     ("read.log", "GET /users/17 OK\nGET /users/xx OK\n"),
     ("write.log", "PUT /orders/8 OK\nPUT /orders/8 ERR\n"),
     ("ids", "id:42\nid:٤٢\nid:AB\nid:BE\nid:xy\nid:猫狗\nid:Δλ\n"),
+    // Keep the right-only D in [A-C~~B-D] isolated from the left-only A.
+    ("ids-right", "id:DA\n"),
     (
         "config",
         "  Key\t= \"fast\"\nkey='safe'\nKEY=\"SAFE\"\nkey=unsafe\n",
@@ -311,17 +313,22 @@ pub const CASES: &[Case] = &[
     Case {
         flags: &[],
         pattern: r"^id:[\p{L}&&\p{ASCII}]+$",
-        expected: &["ids:3:id:AB\n", "ids:4:id:BE\n", "ids:5:id:xy\n"],
+        expected: &[
+            "ids:3:id:AB\n",
+            "ids:4:id:BE\n",
+            "ids:5:id:xy\n",
+            "ids-right:1:id:DA\n",
+        ],
     },
     Case {
         flags: &[],
         pattern: r"^id:[A-Z--[AEIOU]][A-Z]$",
-        expected: &["ids:4:id:BE\n"],
+        expected: &["ids:4:id:BE\n", "ids-right:1:id:DA\n"],
     },
     Case {
         flags: &[],
         pattern: r"^id:[A-C~~B-D][[:upper:]]$",
-        expected: &["ids:3:id:AB\n"],
+        expected: &["ids:3:id:AB\n", "ids-right:1:id:DA\n"],
     },
     Case {
         flags: &[],
