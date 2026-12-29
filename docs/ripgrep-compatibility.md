@@ -61,9 +61,17 @@ both programs. Run both with
 cargo test --locked --test ripgrep_compatibility regex_corner_cases -- --include-ignored
 ```
 
-The cases cover short and optional branches, interior alternatives in separate
-files, CRLF, blank lines, an empty file, a missing final LF, line boundaries,
-bounded expansion, Unicode folding, scoped case flags and fixed strings.
+The cases exercise anchors and word boundaries, escaped punctuation, nested
+captures, greedy and lazy repetitions, character class operations, Unicode
+properties, case folding, scoped flags and fixed strings. They also check
+CRLF, blank lines, an empty file, a missing final LF and repeated matches.
+
+Keep alternatives in separate files when one branch could mask a missing
+index candidate. For example, `^(?:tag=)?(?:ready|[0-9]{2})$` must find both
+`tag=ready` in `words.log` and `42` in `codes.log`, while rejecting
+`tag=readyish` and `420`. Keep expected records in fixture file order and
+then line order so the query test can reuse them.
+
 The [log example](interior-alternation.md) puts the last alternative first
 in the file and includes a literal hit that fails the full-line regex.
 The [query test](../src/query.rs) `rule_subsets_preserve_ripgrep_hits` checks
